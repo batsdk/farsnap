@@ -22,8 +22,10 @@ Android phone hosts its own network + QR code that the iPhone scans and joins. B
 - [x] QR scanner (ML Kit, offline) + join Wi-Fi Direct via system prompt
 - [x] `farsnap://pair` deep link (system camera opens app; `make pair` for emulator)
 - [ ] Verify phone ↔ phone Wi-Fi Direct join on two real devices
-- [ ] Remembered devices (skip code next time)
-- [ ] Auto-reconnect after drop, phone call, or app backgrounded
+- [x] Remembered devices: token from QR pairing, HMAC challenge later; "Or reconnect" chips on the remote
+- [ ] Camera-side list of trusted remotes (view / revoke)
+- [x] Auto-reconnect after drop, phone call, or app backgrounded (2 s ping / 6 s watchdog, ~1 min of retries)
+- [x] Pause stream while remote app is hidden; "camera paused" overlay while camera app is hidden
 - [ ] Keep link alive in background (foreground service) while recording
 - [x] Connection quality indicator (green/amber/red dot + stream resolution, both phones)
 

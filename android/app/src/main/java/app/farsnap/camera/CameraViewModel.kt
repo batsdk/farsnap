@@ -45,11 +45,13 @@ import app.farsnap.link.Lens
 import app.farsnap.link.LinkConnection
 import app.farsnap.link.PairingInfo
 import app.farsnap.link.PreviewAck
+import app.farsnap.link.PreviewControl
 import app.farsnap.link.PreviewFrame
 import app.farsnap.link.Ratio
 import app.farsnap.link.SetSettings
 import app.farsnap.link.StateMessage
 import app.farsnap.link.StreamStats
+import app.farsnap.link.TrustStore
 import app.farsnap.link.WifiDirectHost
 import app.farsnap.link.acceptRemote
 import app.farsnap.link.qrCode
@@ -77,6 +79,7 @@ private const val TAG = "FarsnapCamera"
 private const val MAX_FRAMES_IN_FLIGHT = 2
 private const val FOCUS_RING_MS = 4_000L
 private const val PAIRING_FILE = "pairing-uri.txt"
+private const val RECONNECT_GRACE_MS = 60_000L
 
 data class PairingUiState(
     val qr: ImageBitmap? = null,
@@ -86,6 +89,8 @@ data class PairingUiState(
     val shots: Int = 0,
     val lastPhoto: Uri? = null,
     val stream: StreamStats? = null,
+    /** Remote that just dropped; for a grace period we wait for it instead of showing the QR. */
+    val reconnectingPeer: String? = null,
 )
 
 class CameraViewModel(app: Application) : AndroidViewModel(app) {
@@ -122,6 +127,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private val code = (100000..999999).random().toString()
+    private val trust = TrustStore(app)
     private val wifiDirect = WifiDirectHost(app)
     private val shutterSound = MediaActionSound()
     private var started = false
@@ -132,6 +138,9 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
     private val quality = AdaptiveQuality()
     private var timerJob: Job? = null
     private var focusJob: Job? = null
+    private var graceJob: Job? = null
+    /** Remote asked to stop the stream (its app is in the background). */
+    @Volatile private var previewWanted = true
 
     init {
         applyRatio(_camera.value.ratio)
@@ -172,6 +181,9 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         set.grid?.let { grid -> _camera.update { it.copy(grid = grid) } }
         set.sound?.let { sound -> _camera.update { it.copy(sound = sound) } }
     }
+
+    /** Camera screen left the foreground (call, other app): tell the remote why the preview stopped. */
+    fun setPaused(paused: Boolean) = _camera.update { it.copy(paused = paused) }
 
     /** Tap to focus; [x], [y] are 0..1 of the upright frame (same on both phones). */
     fun focus(x: Float, y: Float) {
@@ -312,9 +324,11 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
                 return@launch
             }
             server = socket
-            val group = wifiDirect.start()
+            val (ssid, passphrase) = trust.wifiDirectCredentials()
+            val group = wifiDirect.start(ssid, passphrase)
             val hosts = (listOfNotNull(group?.ownerAddress) + Device.localAddresses()).distinct()
-            val pairing = PairingInfo(hosts, DEFAULT_PORT, code, group?.ssid, group?.passphrase, Build.MODEL)
+            val me = Device.identity(getApplication())
+            val pairing = PairingInfo(hosts, DEFAULT_PORT, code, group?.ssid, group?.passphrase, me.name, me.id)
             val uri = pairing.toUri()
             Log.i(TAG, "Pairing URI: $uri")
             // `make pair` reads this via `adb run-as` (debug builds only) to pair the emulator.
@@ -328,14 +342,17 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         val me = Device.identity(getApplication())
         while (!socket.isClosed) {
             val (conn, hello) = try {
-                acceptRemote(socket, code, me)
+                acceptRemote(socket, code, me, trust)
             } catch (e: IOException) {
                 break
             }
             connection = conn
             framesInFlight.set(0)
             quality.reset()
-            _pairing.update { it.copy(peerName = hello.name) }
+            previewWanted = true
+            graceJob?.cancel()
+            _pairing.update { it.copy(peerName = hello.name, reconnectingPeer = null) }
+            val keepAlive = conn.keepAlive(viewModelScope)
             val sync = viewModelScope.launch {
                 _camera.collect { state ->
                     try {
@@ -350,9 +367,14 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
                 Log.i(TAG, "Remote disconnected", e)
             } finally {
                 sync.cancel()
+                keepAlive.cancel()
                 conn.close()
                 connection = null
-                _pairing.update { it.copy(peerName = null, stream = null) }
+                _pairing.update { it.copy(peerName = null, stream = null, reconnectingPeer = hello.name) }
+                graceJob = viewModelScope.launch {
+                    delay(RECONNECT_GRACE_MS)
+                    _pairing.update { it.copy(reconnectingPeer = null) }
+                }
             }
         }
     }
@@ -365,6 +387,14 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
                 Log.d(TAG, "stream ${stats.label} q${quality.level.jpegQuality} ${"%.1f".format(stats.fps)}fps ${stats.rttMs}ms")
                 _pairing.update { it.copy(stream = stats) }
                 reply(stats)
+            }
+            return
+        }
+        if (msg is PreviewControl) {
+            previewWanted = msg.on
+            if (msg.on) {
+                quality.restartWindow()
+                framesInFlight.set(0) // Frames sent before the pause may never be acked.
             }
             return
         }
@@ -381,7 +411,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
     /** ImageAnalysis callback (background thread). Drops frames while the remote is behind. */
     private fun onPreviewFrame(image: ImageProxy) {
         val conn = connection
-        if (conn == null || framesInFlight.get() >= MAX_FRAMES_IN_FLIGHT) {
+        if (conn == null || !previewWanted || framesInFlight.get() >= MAX_FRAMES_IN_FLIGHT) {
             image.close()
             return
         }

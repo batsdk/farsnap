@@ -31,8 +31,11 @@ class WifiDirectHost(private val context: Context) {
 
     fun hasPermission(): Boolean = ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
 
-    /** Returns null when Wi-Fi Direct isn't available (Wi-Fi off, no permission, emulator). */
-    suspend fun start(): Group? {
+    /**
+     * Creates the group with fixed credentials (Android 10+), so remembered remotes can rejoin it.
+     * Returns null when Wi-Fi Direct isn't available (Wi-Fi off, no permission, emulator).
+     */
+    suspend fun start(ssid: String, passphrase: String): Group? {
         val m = manager ?: return null
         if (!hasPermission()) return null
         val ch = m.initialize(context, context.mainLooper, null) ?: return null
@@ -41,8 +44,8 @@ class WifiDirectHost(private val context: Context) {
             awaitAction { m.removeGroup(ch, it) } // Leftover group from a previous session.
             val created = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val config = WifiP2pConfig.Builder()
-                    .setNetworkName("DIRECT-fs-Farsnap-${(1000..9999).random()}")
-                    .setPassphrase(randomPassphrase())
+                    .setNetworkName(ssid)
+                    .setPassphrase(passphrase)
                     .build()
                 awaitAction { m.createGroup(ch, config, it) }
             } else {
@@ -77,11 +80,6 @@ class WifiDirectHost(private val context: Context) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) Manifest.permission.NEARBY_WIFI_DEVICES
             else Manifest.permission.ACCESS_FINE_LOCATION
     }
-}
-
-private fun randomPassphrase(): String {
-    val chars = "abcdefghjkmnpqrstuvwxyz23456789"
-    return (1..12).map { chars.random() }.joinToString("")
 }
 
 private suspend fun awaitAction(block: (WifiP2pManager.ActionListener) -> Unit): Boolean =

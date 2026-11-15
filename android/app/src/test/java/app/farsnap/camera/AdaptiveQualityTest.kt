@@ -59,6 +59,16 @@ class AdaptiveQualityTest {
     }
 
     @Test
+    fun pauseDoesNotCountAgainstTheLink() {
+        val q = AdaptiveQuality(startLevel = 2)
+        q.onSent(1, 1280, 720, 0) // In flight when the remote went to the background...
+        q.restartWindow()
+        q.onAck(1, 10_000) // ...acked 10 s later on resume: must not step down.
+        q.second(10_000, fps = 30, rttMs = 40)
+        assertEquals(800, q.level.maxSide)
+    }
+
+    @Test
     fun reportsStatsOncePerSecond() {
         val q = AdaptiveQuality()
         q.onSent(1, 1280, 720, 0)

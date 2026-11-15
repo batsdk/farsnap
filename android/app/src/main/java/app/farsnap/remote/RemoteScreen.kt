@@ -12,6 +12,8 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -23,13 +25,20 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.LinkOff
+import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.SignalWifiStatusbarConnectedNoInternet4
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.InputChip
+import androidx.compose.material3.InputChipDefaults
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
@@ -55,12 +64,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import app.farsnap.ui.common.GlassIconButton
 import app.farsnap.ui.common.KeepScreenOn
 import app.farsnap.ui.common.LightSystemBarIcons
+import app.farsnap.link.KnownCamera
 import app.farsnap.ui.camera.CameraUi
+import app.farsnap.ui.common.GlassColor
 import app.farsnap.ui.common.StatusPill
 import app.farsnap.ui.common.linkColor
 import app.farsnap.ui.common.linkLabel
@@ -78,18 +91,20 @@ fun RemoteScreen(onBack: () -> Unit, pairingLink: String? = null, vm: RemoteView
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         AnimatedContent(
             targetState = status,
-            contentKey = { it::class },
+            // Connected and Reconnecting share the live view, so a drop doesn't flash the screen.
+            contentKey = { if (it is RemoteStatus.Reconnecting) RemoteStatus.Connected::class else it::class },
             transitionSpec = { fadeIn() togetherWith fadeOut() },
             label = "remoteStatus",
         ) { s ->
             when (s) {
-                RemoteStatus.Scanning -> ScanView(onScanned = vm::onScanned)
+                RemoteStatus.Scanning -> ScanView(vm)
                 is RemoteStatus.Connecting -> ConnectingView(s.step, onCancel = vm::scanAgain)
                 is RemoteStatus.Failed -> FailedView(s.message, onRetry = vm::scanAgain)
-                is RemoteStatus.Connected -> LiveView(vm, s.peerName, onBack = { vm.disconnect(); onBack() })
+                is RemoteStatus.Connected -> LiveView(vm, s.peerName, reconnecting = false, onBack = { vm.disconnect(); onBack() })
+                is RemoteStatus.Reconnecting -> LiveView(vm, s.peerName, reconnecting = true, onBack = { vm.disconnect(); onBack() })
             }
         }
-        if (status !is RemoteStatus.Connected) {
+        if (status !is RemoteStatus.Connected && status !is RemoteStatus.Reconnecting) {
             GlassIconButton(
                 Icons.AutoMirrored.Rounded.ArrowBack,
                 "Back",
@@ -102,7 +117,8 @@ fun RemoteScreen(onBack: () -> Unit, pairingLink: String? = null, vm: RemoteView
 }
 
 @Composable
-private fun ScanView(onScanned: (String) -> Boolean) {
+private fun ScanView(vm: RemoteViewModel) {
+    val known by vm.known.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var granted by remember {
         mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
@@ -113,7 +129,7 @@ private fun ScanView(onScanned: (String) -> Boolean) {
 
     Box(Modifier.fillMaxSize()) {
         if (granted) {
-            QrScanner(onCode = { notFarsnap = !onScanned(it) }, modifier = Modifier.fillMaxSize())
+            QrScanner(onCode = { notFarsnap = !vm.onScanned(it) }, modifier = Modifier.fillMaxSize())
             ScanOverlay()
         }
         Column(
@@ -139,6 +155,42 @@ private fun ScanView(onScanned: (String) -> Boolean) {
                 Button(onClick = { launcher.launch(Manifest.permission.CAMERA) }, modifier = Modifier.padding(top = 24.dp)) {
                     Text("Allow camera to scan")
                 }
+            }
+            if (known.isNotEmpty()) RecentCameras(known, onConnect = vm::connectKnown, onForget = vm::forget)
+        }
+    }
+}
+
+/** Cameras paired before: one tap reconnects, no QR needed. */
+@Composable
+private fun RecentCameras(cameras: List<KnownCamera>, onConnect: (KnownCamera) -> Unit, onForget: (KnownCamera) -> Unit) {
+    Column(Modifier.padding(top = 28.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Text("Or reconnect", style = MaterialTheme.typography.labelLarge, color = Color.White.copy(alpha = 0.7f))
+        Row(
+            Modifier.padding(top = 8.dp).horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            cameras.forEach { camera ->
+                InputChip(
+                    selected = false,
+                    onClick = { onConnect(camera) },
+                    label = { Text(camera.name) },
+                    leadingIcon = { Icon(Icons.Rounded.PhotoCamera, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    trailingIcon = {
+                        IconButton(onClick = { onForget(camera) }, modifier = Modifier.size(24.dp)) {
+                            Icon(Icons.Rounded.Close, contentDescription = "Forget ${camera.name}", modifier = Modifier.size(16.dp))
+                        }
+                    },
+                    colors = InputChipDefaults.inputChipColors(
+                        containerColor = GlassColor,
+                        labelColor = Color.White,
+                        leadingIconColor = Color.White,
+                        trailingIconColor = Color.White,
+                    ),
+                    border = null,
+                    shape = CircleShape,
+                    modifier = Modifier.height(44.dp),
+                )
             }
         }
     }
@@ -192,7 +244,7 @@ private fun CenteredPanel(content: @Composable () -> Unit) {
     Surface(color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxSize()) {
         Column(
             Modifier.fillMaxSize().padding(32.dp),
-            verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
+            verticalArrangement = Arrangement.Center,
             horizontalAlignment = Alignment.CenterHorizontally,
         ) { content() }
     }
@@ -200,7 +252,10 @@ private fun CenteredPanel(content: @Composable () -> Unit) {
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun LiveView(vm: RemoteViewModel, peerName: String, onBack: () -> Unit) {
+private fun LiveView(vm: RemoteViewModel, peerName: String, reconnecting: Boolean, onBack: () -> Unit) {
+    // Stop the stream while this app is hidden; it resumes when it's visible again.
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { vm.setPreviewActive(false) }
+    LifecycleEventEffect(Lifecycle.Event.ON_START) { vm.setPreviewActive(true) }
     val frame by vm.preview.collectAsStateWithLifecycle()
     val camera by vm.camera.collectAsStateWithLifecycle()
     val captures by vm.captures.collectAsStateWithLifecycle()
@@ -219,7 +274,10 @@ private fun LiveView(vm: RemoteViewModel, peerName: String, onBack: () -> Unit) 
         onFocus = vm::focus,
         onShutter = vm::shutter,
         onBack = onBack,
-        status = { StatusPill(linkLabel(peerName, stream), live = true, dotColor = linkColor(stream)) },
+        status = {
+            if (reconnecting) StatusPill("Reconnecting to $peerName…", live = true, dotColor = Color(0xFFFFCC00))
+            else StatusPill(linkLabel(peerName, stream), live = true, dotColor = linkColor(stream))
+        },
         bottomStart = { GlassIconButton(Icons.Rounded.LinkOff, "Disconnect", vm::scanAgain, Modifier.size(56.dp)) },
     ) {
         Box(Modifier.fillMaxSize().background(Color.Black)) {
@@ -227,6 +285,37 @@ private fun LiveView(vm: RemoteViewModel, peerName: String, onBack: () -> Unit) 
                 Image(it, contentDescription = "Live view from $peerName", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
             } ?: LoadingIndicator(Modifier.align(Alignment.Center), color = Color.White)
             Box(Modifier.fillMaxSize().alpha(flash.value).background(Color.White))
+            when {
+                reconnecting -> LiveOverlay("Reconnecting…", "Keep both phones close. This usually takes a few seconds.", busy = true)
+                camera.paused -> LiveOverlay("Camera phone is paused", "It's in a call or showing another app. It'll come back on its own.")
+            }
         }
+    }
+}
+
+/** Dims the frozen last frame and explains why the preview isn't moving. */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+private fun LiveOverlay(title: String, body: String, busy: Boolean = false) {
+    Column(
+        Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.6f)).padding(32.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        if (busy) LoadingIndicator(Modifier.size(64.dp), color = Color.White)
+        Text(
+            title,
+            style = MaterialTheme.typography.titleLarge,
+            color = Color.White,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.padding(top = 16.dp),
+        )
+        Text(
+            body,
+            style = MaterialTheme.typography.bodyMedium,
+            color = Color.White.copy(alpha = 0.8f),
+            textAlign = TextAlign.Center,
+            modifier = Modifier.padding(top = 8.dp),
+        )
     }
 }

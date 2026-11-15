@@ -83,10 +83,27 @@ JSON, every message has `"t"` (type). Requests may carry `"id"` (int); replies e
 ### Handshake (first frames, must complete before anything else)
 ```json
 → {"t":"hello","v":1,"role":"remote","name":"Pixel 9","id":"<uuid>","platform":"android","code":"482913"}
-← {"t":"welcome","v":1,"name":"iPhone 16","id":"<uuid>","platform":"ios","caps":{...}}
+← {"t":"welcome","v":1,"name":"iPhone 16","id":"<uuid>","platform":"ios","token":"<base64, 32 bytes>"}
 ← {"t":"reject","reason":"bad_code"|"version"|"busy"}
 ```
-Previously paired devices (stored `id`) skip the code on the same network.
+- **Code pairing** (`code` matches this camera session's QR): camera answers `welcome` with a fresh random
+  `token`, and both sides store it (camera: by remote `id`; remote: by camera `id`, plus the QR's network details).
+- **Remembered remote** (no or stale `code`, but the camera has a token for this remote `id`):
+  ```json
+  ← {"t":"auth.challenge","nonce":"<base64, 16 bytes>"}
+  → {"t":"auth.response","mac":"<base64 HMAC-SHA256(key = token, msg = nonce)>"}
+  ← {"t":"welcome", ...}            (no token; the stored one stays valid)
+  ```
+  The token itself crosses the network only once, inside the WPA2-protected Wi-Fi Direct group.
+- Anything else → `reject: bad_code`.
+
+The QR carries the camera's `id` so a remote can look up its token. The camera keeps the same Wi-Fi Direct
+SSID/passphrase across sessions, so remembered network details stay valid.
+
+### Keep-alive and reconnect
+Both sides send `PING` every 2 s and close the link after 6 s without receiving anything (TCP alone can take
+minutes to notice a frozen or vanished peer). After a drop the remote reconnects on its own with the
+remembered token, rejoining the Wi-Fi Direct group first if it was lost, for about a minute.
 
 ### Capabilities (`caps`, sent in `welcome` and on camera switch)
 ```json
@@ -98,6 +115,7 @@ Previously paired devices (stored `id`) skip the code on the same network.
 | `t` | Fields |
 |-----|--------|
 | `preview.ack` | `seq` |
+| `preview` | `on` (bool). Remote app hidden → `false`: camera stops sending frames until `true` |
 | `capture.photo` | `id`, `timer` (s, 0–10), `burst` (count, default 1) |
 | `video.start` / `video.stop` | `id` |
 | `set` | any of: `lens` (`back`/`front`), `zoom` (ratio), `exposure` (EV index), `flash` (`off`/`auto`/`on`), `timer` (0/3/10), `ratio` (`4:3`/`16:9`), `grid` (`off`/`3x3`/`4x4`), `sound` (bool). Absent = unchanged |
@@ -107,7 +125,7 @@ Previously paired devices (stored `id`) skip the code on the same network.
 ### Camera → Remote
 | `t` | Fields |
 |-----|--------|
-| `state` | `camera`: full settings + capabilities (`zoomMin/Max`, `exposureMin/Max/Step`, `hasFlash`, `hasFront`), `countdown` (s left on self-timer), `focusX/Y` (ring position). Sent on connect and on every change; the remote renders its UI from it |
+| `state` | `camera`: full settings + capabilities (`zoomMin/Max`, `exposureMin/Max/Step`, `hasFlash`, `hasFront`), `countdown` (s left on self-timer), `focusX/Y` (ring position), `paused` (camera app in the background: call, other app). Sent on connect and on every change; the remote renders its UI from it |
 | `capture.done` | `id` (0 = local shutter), `name` — photo saved on Camera |
 | `stream` | `level` (0 = lowest), `levels`, `width`, `height` (current preview frame), `fps` (delivered), `rttMs` (frame sent → ack). About once a second |
 | `media.begin` | `transferId`, `kind` (`photo`/`video`), `mime`, `size`, `name`, `id` |

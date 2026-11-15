@@ -59,6 +59,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -87,6 +89,8 @@ fun CameraScreen(onBack: () -> Unit, vm: CameraViewModel = viewModel()) {
     }
     LightSystemBarIcons()
     KeepScreenOn()
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { vm.setPaused(true) }
+    LifecycleEventEffect(Lifecycle.Event.ON_START) { vm.setPaused(false) }
 
     val pairing by vm.pairing.collectAsStateWithLifecycle()
     val camera by vm.camera.collectAsStateWithLifecycle()
@@ -101,7 +105,9 @@ fun CameraScreen(onBack: () -> Unit, vm: CameraViewModel = viewModel()) {
             onBack = onBack,
             status = {
                 val peer = pairing.peerName
+                val returning = pairing.reconnectingPeer
                 when {
+                    peer == null && returning != null -> StatusPill("Waiting for $returning…", live = true, dotColor = Color(0xFFFFCC00))
                     peer != null -> StatusPill(
                         linkLabel("Connected to $peer", pairing.stream),
                         live = true,
@@ -128,7 +134,7 @@ fun CameraScreen(onBack: () -> Unit, vm: CameraViewModel = viewModel()) {
         }
 
         AnimatedVisibility(
-            visible = pairing.peerName == null && !sheetHidden,
+            visible = pairing.peerName == null && pairing.reconnectingPeer == null && !sheetHidden,
             enter = slideInVertically { it } + fadeIn(),
             exit = slideOutVertically { it } + fadeOut(),
             modifier = Modifier.align(Alignment.BottomCenter),

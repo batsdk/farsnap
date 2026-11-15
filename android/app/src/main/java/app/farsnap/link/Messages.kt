@@ -25,7 +25,29 @@ data class Hello(
 
 @Serializable
 @SerialName("welcome")
-data class Welcome(val v: Int, val name: String, val id: String, val platform: String) : Control
+data class Welcome(
+    val v: Int,
+    val name: String,
+    val id: String,
+    val platform: String,
+    /** Sent once, after a code (QR) pairing; the remote stores it to reconnect without a code. */
+    val token: String? = null,
+) : Control
+
+/** Camera → remote, when the hello had no valid code but came from a remembered remote. */
+@Serializable
+@SerialName("auth.challenge")
+data class Challenge(val nonce: String) : Control
+
+/** Remote → camera: base64 HMAC-SHA256(token, nonce). */
+@Serializable
+@SerialName("auth.response")
+data class AuthResponse(val mac: String) : Control
+
+/** Remote → camera: pause/resume the preview stream (remote app in the background). */
+@Serializable
+@SerialName("preview")
+data class PreviewControl(val on: Boolean) : Control
 
 @Serializable
 @SerialName("reject")

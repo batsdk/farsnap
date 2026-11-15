@@ -28,6 +28,8 @@ data class CameraState(
     /** Last focus point (0..1 of the upright frame), shown as a ring until it times out. */
     val focusX: Float? = null,
     val focusY: Float? = null,
+    /** Camera app is in the background (phone call, another app); preview resumes on its own. */
+    val paused: Boolean = false,
 ) {
     /** Width / height of the upright (portrait) frame. */
     val portraitAspect: Float get() = if (ratio == Ratio.R16_9) 9f / 16f else 3f / 4f

@@ -20,6 +20,11 @@ private const val JOIN_TIMEOUT_MS = 30_000
 /** A joined camera network. Keep it until the session ends; [release] drops the network. */
 class WifiJoin(private val release: () -> Unit, private val network: Network?) {
     val socketFactory: SocketFactory get() = network?.socketFactory ?: SocketFactory.getDefault()
+
+    /** The network went away (camera stopped its group, out of range); join again before retrying. */
+    @Volatile
+    var lost = false
+
     fun release() = release.invoke()
 }
 
@@ -39,9 +44,14 @@ private suspend fun joinWithSpecifier(context: Context, ssid: String, passphrase
         .setNetworkSpecifier(WifiNetworkSpecifier.Builder().setSsid(ssid).setWpa2Passphrase(passphrase).build())
         .build()
     return suspendCancellableCoroutine { cont ->
+        var join: WifiJoin? = null
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
-                if (cont.isActive) cont.resume(WifiJoin({ unregister(cm, this) }, network))
+                if (cont.isActive) cont.resume(WifiJoin({ unregister(cm, this) }, network).also { join = it })
+            }
+
+            override fun onLost(network: Network) {
+                join?.lost = true
             }
 
             override fun onUnavailable() {

@@ -48,6 +48,18 @@ class AdaptiveQuality(private val startLevel: Int = 2) {
         goodWindows = 0
     }
 
+    /**
+     * Preview was paused and resumed (remote app was hidden). Frames acked after a pause measure the
+     * pause, not the link, so drop the samples but keep the current level.
+     */
+    @Synchronized
+    fun restartWindow() {
+        sentAt.clear()
+        windowStart = NO_WINDOW
+        acks = 0
+        rttSum = 0L
+    }
+
     @Synchronized
     fun onSent(seq: Int, width: Int, height: Int, nowMs: Long) {
         sentAt[seq] = nowMs

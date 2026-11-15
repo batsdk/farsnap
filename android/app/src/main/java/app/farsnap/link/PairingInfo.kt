@@ -18,6 +18,8 @@ data class PairingInfo(
     val ssid: String? = null,
     val passphrase: String? = null,
     val name: String? = null,
+    /** Camera's device id, so a remembered remote can find its token. */
+    val id: String? = null,
 ) {
     fun toUri(): String = Uri.Builder()
         .scheme("farsnap")
@@ -34,6 +36,7 @@ data class PairingInfo(
                 appendQueryParameter("sec", "wpa2")
             }
             name?.let { appendQueryParameter("name", it) }
+            id?.let { appendQueryParameter("id", it) }
         }
         .build()
         .toString()
@@ -55,6 +58,7 @@ data class PairingInfo(
                 ssid = uri.getQueryParameter("ssid"),
                 passphrase = uri.getQueryParameter("pass"),
                 name = uri.getQueryParameter("name"),
+                id = uri.getQueryParameter("id"),
             )
         }
     }
