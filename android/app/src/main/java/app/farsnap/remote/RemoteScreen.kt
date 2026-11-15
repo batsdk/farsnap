@@ -58,6 +58,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -72,6 +73,7 @@ import app.farsnap.ui.common.GlassIconButton
 import app.farsnap.ui.common.KeepScreenOn
 import app.farsnap.ui.common.LightSystemBarIcons
 import app.farsnap.link.KnownCamera
+import app.farsnap.link.Lens
 import app.farsnap.ui.camera.CameraUi
 import app.farsnap.ui.common.GlassColor
 import app.farsnap.ui.common.StatusPill
@@ -282,7 +284,14 @@ private fun LiveView(vm: RemoteViewModel, peerName: String, reconnecting: Boolea
     ) {
         Box(Modifier.fillMaxSize().background(Color.Black)) {
             frame?.let {
-                Image(it, contentDescription = "Live view from $peerName", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                // Stream frames are never mirrored; flip here so the remote shows what will be saved.
+                val mirrored = camera.lens == Lens.FRONT && camera.mirror
+                Image(
+                    it,
+                    contentDescription = "Live view from $peerName",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize().graphicsLayer { scaleX = if (mirrored) -1f else 1f },
+                )
             } ?: LoadingIndicator(Modifier.align(Alignment.Center), color = Color.White)
             Box(Modifier.fillMaxSize().alpha(flash.value).background(Color.White))
             when {

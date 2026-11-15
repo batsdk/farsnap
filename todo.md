@@ -3,7 +3,8 @@
 Feature parity with SayCheese (incl. every Pro feature) + a few extras from alternatives.
 No ads, no paywall, no watermark, no account, no internet. Watch apps out of scope.
 
-Legend: `[ ]` todo · `[~]` in progress · `[x]` done · *(alt)* = from alternatives, not SayCheese
+Legend: `[ ]` todo · `[~]` in progress / built but untested · `[x]` done · *(alt)* = from alternatives, not SayCheese
+Device test checklist: [`todo-test.md`](todo-test.md).
 
 ## 0. Dev setup
 - [x] Android project (Kotlin, Compose, Material 3, CameraX)
@@ -33,17 +34,19 @@ Android phone hosts its own network + QR code that the iPhone scans and joins. B
 - [x] Camera: CameraX preview + frame encoder (JPEG, back-pressure via `preview.ack`)
 - [x] Remote: full-screen live viewfinder, correct rotation
 - [x] Adaptive quality (RTT-driven ladder 180p–720p, steps down fast, up after 3 good seconds)
-- [ ] Live preview while recording video
+- [x] Live preview while recording video (tested: 24.8 fps while recording on the Flip 5)
 - [ ] Choppy preview hint (mixed pairs: turn off Android Wi-Fi client)
 
 ## 3. Capture
 - [x] Remote shutter → photo
 - [x] Self-timer (3 / 10 s) with countdown on both screens
-- [ ] Burst *(alt)*
-- [ ] Interval / time-lapse photos *(alt)*
+- [x] Burst *(alt)*: 5 / 10 / 20, back-to-back captures, own folder (tested: 10/10)
+- [ ] Faster burst: ~0.8 s/shot on the Flip 5; try zero-shutter-lag capture where supported
+- [x] Interval / time-lapse photos *(alt)*: every 2 s – 1 min, 10 / 30 / 100 / ∞ shots (tested: 30/30)
+- [ ] Assemble an interval run into a time-lapse video (with video recording)
 - [x] Silent mode (no shutter sound where the OS allows it)
 - [x] Full-resolution HD photos
-- [ ] Shooting modes: Photo / Video / Night
+- [~] Shooting modes: Photo / Video / Night / Portrait
 
 ## 4. Camera controls (remote-driven)
 Pixel-camera style UI, identical on both phones (camera phone = source of truth, `state` / `set`).
@@ -51,21 +54,21 @@ Pixel-camera style UI, identical on both phones (camera phone = source of truth,
 - [x] Zoom (pinch + slider, ultra-wide 0.5x where available)
 - [x] Tap to focus (+ brightness slider) · [ ] focus/exposure lock
 - [x] Exposure / brightness compensation
-- [x] Flash: off / auto / on · [ ] torch (video)
-- [ ] Night mode (CameraX Extensions)
+- [x] Flash: off / auto / on · [~] torch (video) — built, needs device test
+- [~] Night mode (CameraX Extensions) — built, needs device test
 - [x] Front / back camera switch
 - [x] Aspect ratios 4:3, 16:9 · [ ] 1:1, full
 - [x] Grid overlay 3×3 / 4×4 · [ ] level *(alt)*
-- [ ] Mirror front camera toggle *(alt)*
-- [ ] Pro controls: ISO, shutter speed, white balance, manual focus (Camera2 interop)
-- [ ] Night mode + Portrait (CameraX Extensions, where the phone supports them)
-- [ ] Photo resolution picker (e.g. 12 MP / 50 MP) + HDR toggle
-- [ ] Mode strip: Photo · Video · Night · Portrait · Time-lapse
+- [~] Mirror front camera toggle *(alt)* — built, needs device test
+- [~] Pro controls: ISO, shutter speed, white balance, manual focus (Camera2 interop) — built, needs device test
+- [~] Night mode + Portrait (CameraX Extensions, where the phone supports them) — built, needs device test
+- [~] Photo resolution picker (e.g. 12 MP / 50 MP) + HDR toggle — built, needs device test
+- [~] Mode strip: Photo · Video · Night · Portrait built · Time-lapse video next
 
 ## 5. Video
-- [ ] Remote start / stop recording, timer on both screens
-- [ ] Resolution up to 4K + fps (30 / 60) where supported
-- [ ] Audio recorded on camera phone
+- [x] Remote start / stop recording, REC timer on both screens
+- [ ] Resolution picker up to 4K + fps (30 / 60) where supported (now: highest quality, 16:9)
+- [~] Audio recorded on camera phone (mic permission; silent without it) — built, needs device test
 
 ## 6. Media
 - [ ] Transfer captures to remote (chunked, sha256 verified, full quality)

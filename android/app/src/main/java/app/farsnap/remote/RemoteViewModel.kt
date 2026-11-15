@@ -20,6 +20,7 @@ import app.farsnap.link.Incoming
 import app.farsnap.link.KnownCamera
 import app.farsnap.link.LinkConnection
 import app.farsnap.link.LinkRejected
+import app.farsnap.link.Mode
 import app.farsnap.link.PairingInfo
 import app.farsnap.link.PreviewAck
 import app.farsnap.link.PreviewControl
@@ -239,8 +240,9 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
             }
             is Incoming.Message -> when (val msg = incoming.control) {
                 is CaptureDone -> {
-                    _captures.value++
-                    _events.send("Saved on the camera phone")
+                    if (_camera.value.mode != Mode.VIDEO) _captures.value++ // The white flash is a photo cue.
+                    // Runs show progress in their own pill; a message per photo would be noise.
+                    if (!_camera.value.sequenceRunning) _events.send("Saved on the camera phone")
                 }
                 is StateMessage -> _camera.value = msg.camera
                 is StreamStats -> _stream.value = msg

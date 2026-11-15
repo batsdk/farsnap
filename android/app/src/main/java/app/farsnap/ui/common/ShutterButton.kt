@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
@@ -23,9 +24,19 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 
-/** White ring shutter, shared by camera and remote. Squishes on press and gives a haptic tick. */
+/**
+ * White ring shutter, shared by camera and remote. Squishes on press and gives a haptic tick.
+ * [stop] turns it into a red stop button while a burst or interval run is going.
+ */
 @Composable
-fun ShutterButton(onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) {
+fun ShutterButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    stop: Boolean = false,
+    /** Video mode: red record dot instead of the white photo disc. */
+    record: Boolean = false,
+) {
     val haptics = LocalHapticFeedback.current
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
@@ -44,17 +55,29 @@ fun ShutterButton(onClick: () -> Unit, modifier: Modifier = Modifier, enabled: B
                 indication = null,
                 enabled = enabled,
                 role = Role.Button,
-                onClickLabel = "Take photo",
+                onClickLabel = when {
+                    stop -> "Stop"
+                    record -> "Start recording"
+                    else -> "Take photo"
+                },
             ) {
                 haptics.performHapticFeedback(HapticFeedbackType.Confirm)
                 onClick()
             },
         contentAlignment = Alignment.Center,
     ) {
-        Surface(
-            shape = CircleShape,
-            color = Color.White.copy(alpha = alpha),
-            modifier = Modifier.padding(8.dp).size(68.dp).scale(scale),
-        ) {}
+        if (stop) {
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = Color(0xFFFF3B30),
+                modifier = Modifier.size(32.dp).scale(scale),
+            ) {}
+        } else {
+            Surface(
+                shape = CircleShape,
+                color = if (record) Color(0xFFFF3B30) else Color.White.copy(alpha = alpha),
+                modifier = Modifier.padding(if (record) 14.dp else 8.dp).size(if (record) 56.dp else 68.dp).scale(scale),
+            ) {}
+        }
     }
 }

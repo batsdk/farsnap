@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Minimal Farsnap remote speaking docs/PROTOCOL.md. Checks a camera end to end.
 
-usage: link_probe.py HOST PORT CODE [--frames N] [--shoot] [--pause]
+usage: link_probe.py HOST PORT CODE [--frames N] [--shoot] [--pause] [--burst N] [--interval SEC:SHOTS]
 """
 import argparse, json, socket, struct, sys, time, uuid
 
@@ -59,12 +59,88 @@ def check_pause(s):
         sys.exit("pause check FAILED")
 
 
+def check_video(s, seconds):
+    """Video mode: start recording, count preview frames while it records, stop, expect capture.done."""
+    send_json(s, {"t": "set", "mode": "video"})
+    frames_during(s, 2.5)  # rebind to the video use case
+    send_json(s, {"t": "capture.photo", "id": 7})
+    s.settimeout(0.3)
+    frames, recording_seen, saved, start = 0, False, False, time.time()
+    stopped_at = None
+    while time.time() - start < seconds + 15:
+        if recording_seen and stopped_at is None and time.time() - start > seconds:
+            send_json(s, {"t": "capture.photo", "id": 7})  # stop
+            stopped_at = time.time()
+        try:
+            ftype, payload = recv(s)
+        except socket.timeout:
+            continue
+        if ftype == PREVIEW:
+            if recording_seen and stopped_at is None:
+                frames += 1
+            send_json(s, {"t": "preview.ack", "seq": struct.unpack(">i", payload[:4])[0]})
+        elif ftype == PING:
+            send(s, PONG, b"")
+        elif ftype == CONTROL:
+            msg = json.loads(payload)
+            if msg["t"] == "state" and msg["camera"].get("recording"):
+                recording_seen = True
+            elif msg["t"] in ("capture.done", "error"):
+                print("video:", msg)
+                saved = msg["t"] == "capture.done"
+                break
+    s.settimeout(10)
+    fps = frames / seconds
+    print(f"video: recording={'yes' if recording_seen else 'NO'}, preview while recording {frames} frames ({fps:.1f} fps), saved={saved}")
+    send_json(s, {"t": "set", "mode": "photo"})
+    frames_during(s, 2)
+    if not (recording_seen and saved and fps > 5):
+        sys.exit("video check FAILED")
+
+
+def check_sequence(s, settings, expected, timeout):
+    """Sets a drive mode, presses the shutter once, and counts capture.done until the run ends."""
+    send_json(s, {"t": "set", **settings})
+    time.sleep(1.5)  # drive change may rebind the camera (burst switches capture mode)
+    send_json(s, {"t": "capture.photo", "id": 42})
+    saved, running_seen, start = 0, False, time.time()
+    s.settimeout(0.5)
+    while time.time() - start < timeout:
+        try:
+            ftype, payload = recv(s)
+        except socket.timeout:
+            continue
+        if ftype == PREVIEW:
+            send_json(s, {"t": "preview.ack", "seq": struct.unpack(">i", payload[:4])[0]})
+        elif ftype == PING:
+            send(s, PONG, b"")
+        elif ftype == CONTROL:
+            msg = json.loads(payload)
+            if msg["t"] == "capture.done":
+                saved += 1
+            elif msg["t"] == "state":
+                running = msg["camera"].get("sequenceRunning")
+                running_seen |= bool(running)
+                if running_seen and not running:
+                    break
+    s.settimeout(10)
+    elapsed = time.time() - start
+    print(f"{settings['drive']}: {saved}/{expected} saved in {elapsed:.1f}s")
+    send_json(s, {"t": "set", "drive": "single"})
+    if saved != expected:
+        sys.exit(f"{settings['drive']} check FAILED")
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("host"); ap.add_argument("port", type=int); ap.add_argument("code")
     ap.add_argument("--frames", type=int, default=30)
     ap.add_argument("--shoot", action="store_true")
     ap.add_argument("--pause", action="store_true", help="check preview off/on (remote app hidden)")
+    ap.add_argument("--burst", type=int, help="shoot a burst of N (5/10/20) and count saved photos")
+    ap.add_argument("--interval", help="SEC:SHOTS, e.g. 2:3 — run an interval and count saved photos (SHOTS: 10, 30, 100)")
+    ap.add_argument("--video", type=int, help="record N seconds in Video mode; count preview frames while recording")
+    ap.add_argument("--state", action="store_true", help="print the camera's capabilities and exit")
     a = ap.parse_args()
 
     s = socket.create_connection((a.host, a.port), timeout=10)
@@ -75,6 +151,16 @@ def main():
     print("handshake:", reply)
     if reply.get("t") != "welcome":
         sys.exit(1)
+
+    if a.state:
+        while True:
+            ftype, payload = recv(s)
+            if ftype == CONTROL and json.loads(payload)["t"] == "state":
+                cam = json.loads(payload)["camera"]
+                for k in ["modes", "hasHdr", "manualSupported", "isoMin", "isoMax", "shutterMinNs", "shutterMaxNs",
+                          "focusMax", "wbModes", "resolutions", "hasFront", "hasFlash", "zoomMin", "zoomMax"]:
+                    print(f"  {k:16} {cam.get(k)}")
+                return
 
     frames, size, start, shot_sent = 0, 0, time.time(), False
     while True:
@@ -89,6 +175,13 @@ def main():
                 print(f"preview: {frames} frames, {frames/dt:.1f} fps, avg {size//frames//1024} KiB, rotation {rot}")
                 if a.pause:
                     check_pause(s)
+                if a.video:
+                    check_video(s, a.video)
+                if a.burst:
+                    check_sequence(s, {"drive": "burst", "burstCount": a.burst}, a.burst, timeout=30)
+                if a.interval:
+                    sec, shots = (int(x) for x in a.interval.split(":"))
+                    check_sequence(s, {"drive": "interval", "intervalSec": sec, "intervalShots": shots}, shots, timeout=sec * shots + 20)
                 if not a.shoot:
                     return
                 send_json(s, {"t": "capture.photo", "id": 1}); shot_sent = True

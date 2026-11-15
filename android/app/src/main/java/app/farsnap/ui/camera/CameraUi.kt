@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
@@ -32,7 +33,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Cameraswitch
@@ -41,11 +44,16 @@ import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.FlashAuto
 import androidx.compose.material.icons.rounded.FlashOff
 import androidx.compose.material.icons.rounded.FlashOn
+import androidx.compose.material.icons.rounded.FlashlightOff
+import androidx.compose.material.icons.rounded.FlashlightOn
 import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Timer10
 import androidx.compose.material.icons.rounded.Timer3
 import androidx.compose.material.icons.rounded.TimerOff
 import androidx.compose.material.icons.rounded.WbSunny
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SegmentedButton
@@ -77,16 +85,23 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.farsnap.link.BurstOptions
 import app.farsnap.link.CameraState
+import app.farsnap.link.Drive
+import app.farsnap.link.IntervalOptions
+import app.farsnap.link.IntervalShotOptions
 import app.farsnap.link.Flash
 import app.farsnap.link.Grid
+import app.farsnap.camera.CameraFormat
 import app.farsnap.link.Lens
+import app.farsnap.link.Mode
 import app.farsnap.link.Ratio
 import app.farsnap.link.SetSettings
 import app.farsnap.link.TimerOptions
 import app.farsnap.ui.common.GlassColor
 import app.farsnap.ui.common.GlassIconButton
 import app.farsnap.ui.common.ShutterButton
+import app.farsnap.ui.common.StatusPill
 import kotlinx.coroutines.delay
 import java.util.Locale
 
@@ -114,12 +129,39 @@ fun CameraUi(
     viewfinder: @Composable () -> Unit,
 ) {
     var settingsOpen by rememberSaveable { mutableStateOf(false) }
+    var proOpen by rememberSaveable { mutableStateOf(false) }
     CameraTheme {
         Column(modifier.fillMaxSize().background(Color.Black)) {
-            TopBar(state, settingsOpen, onToggleSettings = { settingsOpen = !settingsOpen }, onSet = onSet, onBack = onBack)
+            TopBar(
+                state,
+                settingsOpen,
+                onToggleSettings = { settingsOpen = !settingsOpen },
+                proOpen = proOpen,
+                onTogglePro = { proOpen = !proOpen },
+                onSet = onSet,
+                onBack = onBack,
+            )
             Box(Modifier.fillMaxWidth().weight(1f).clipToBounds(), contentAlignment = Alignment.Center) {
-                Viewfinder(state, onSet, onFocus, viewfinder)
-                Box(Modifier.align(Alignment.TopCenter).padding(top = 12.dp)) { status() }
+                Viewfinder(state, proOpen && state.proAvailable, onSet, onFocus, viewfinder)
+                Column(Modifier.align(Alignment.TopCenter).padding(top = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    status()
+                    if (state.recording) {
+                        StatusPill(
+                            "REC ${CameraFormat.duration(state.recordingSeconds)}",
+                            Modifier.padding(top = 8.dp),
+                            live = true,
+                            dotColor = Color(0xFFFF3B30),
+                        )
+                    }
+                    if (state.sequenceRunning) {
+                        StatusPill(
+                            CameraFormat.sequence(state.effectiveDrive == Drive.BURST, state.sequenceTaken, state.sequenceTotal, state.nextShotIn),
+                            Modifier.padding(top = 8.dp),
+                            live = true,
+                            dotColor = Color(0xFFFF3B30),
+                        )
+                    }
+                }
                 // Fully qualified: inside Column > Box the ColumnScope overload would otherwise win.
                 androidx.compose.animation.AnimatedVisibility(
                     visible = settingsOpen,
@@ -140,6 +182,8 @@ private fun TopBar(
     state: CameraState,
     settingsOpen: Boolean,
     onToggleSettings: () -> Unit,
+    proOpen: Boolean,
+    onTogglePro: () -> Unit,
     onSet: (SetSettings) -> Unit,
     onBack: () -> Unit,
 ) {
@@ -149,8 +193,23 @@ private fun TopBar(
     ) {
         GlassIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "Back", onBack)
         Spacer(Modifier.weight(1f))
+        if (state.proAvailable) {
+            GlassIconButton(
+                if (proOpen) Icons.Rounded.Close else Icons.Rounded.Tune,
+                if (proOpen) "Hide pro controls" else "Pro controls",
+                onTogglePro,
+            )
+            Spacer(Modifier.width(8.dp))
+        }
         // Quick toggles cycle through values; the panel below shows them all at once.
-        if (state.hasFlash) {
+        if (state.hasFlash && state.mode == Mode.VIDEO) {
+            GlassIconButton(
+                if (state.torch) Icons.Rounded.FlashlightOn else Icons.Rounded.FlashlightOff,
+                if (state.torch) "Torch on" else "Torch off",
+                { onSet(SetSettings(torch = !state.torch)) },
+            )
+            Spacer(Modifier.width(8.dp))
+        } else if (state.hasFlash) {
             GlassIconButton(flashIcon(state.flash), "Flash ${state.flash}", { onSet(SetSettings(flash = Flash.all.next(state.flash))) })
             Spacer(Modifier.width(8.dp))
         }
@@ -171,16 +230,56 @@ private fun SettingsPanel(state: CameraState, onSet: (SetSettings) -> Unit) {
         color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f),
         modifier = Modifier.fillMaxWidth(),
     ) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            if (state.hasFlash) {
+        Column(
+            Modifier.verticalScroll(rememberScrollState()).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            val video = state.mode == Mode.VIDEO
+            if (state.hasFlash && !video) {
                 SettingRow("Flash", Flash.all, state.flash, { it.replaceFirstChar(Char::uppercase) }) { onSet(SetSettings(flash = it)) }
             }
             SettingRow("Timer", TimerOptions, state.timer, { if (it == 0) "Off" else "${it}s" }) { onSet(SetSettings(timer = it)) }
-            SettingRow("Ratio", Ratio.all, state.ratio, { it }) { onSet(SetSettings(ratio = it)) }
+            if (!video) SettingRow("Ratio", Ratio.all, state.ratio, { it }) { onSet(SetSettings(ratio = it)) }
+            if (state.resolutions.size > 1 && !video) {
+                SettingRow("Photo size", state.resolutions, state.resolution ?: state.resolutions.first(), CameraFormat::megapixels) {
+                    onSet(SetSettings(resolution = it))
+                }
+            }
+            if (state.hasHdr && state.mode == Mode.PHOTO) {
+                SettingRow("HDR", listOf(false, true), state.hdr, { if (it) "On" else "Off" }) { onSet(SetSettings(hdr = it)) }
+            }
+            if (state.lens == Lens.FRONT) {
+                SettingRow("Mirror front camera", listOf(true, false), state.mirror, { if (it) "On" else "Off" }) {
+                    onSet(SetSettings(mirror = it))
+                }
+            }
+            if (!video) DriveRows(state, onSet)
             SettingRow("Grid", Grid.all, state.grid, { if (it == Grid.OFF) "Off" else it.replace("x", "×") }) { onSet(SetSettings(grid = it)) }
             SettingRow("Shutter sound", listOf(true, false), state.sound, { if (it) "On" else "Off" }) { onSet(SetSettings(sound = it)) }
         }
     }
+}
+
+/** Single / Burst / Interval, plus the options for whichever is chosen. Locked while a run is going. */
+@Composable
+private fun DriveRows(state: CameraState, onSet: (SetSettings) -> Unit) {
+    if (state.sequenceRunning) return
+    // Burst needs Photo mode; elsewhere offer Single / Interval only.
+    val drives = if (state.mode == Mode.PHOTO) Drive.all else Drive.all - Drive.BURST
+    SettingRow("Drive", drives, state.effectiveDrive, ::driveLabel) { onSet(SetSettings(drive = it)) }
+    when (state.effectiveDrive) {
+        Drive.BURST -> SettingRow("Burst shots", BurstOptions, state.burstCount, { it.toString() }) { onSet(SetSettings(burstCount = it)) }
+        Drive.INTERVAL -> {
+            SettingRow("Every", IntervalOptions, state.intervalSec, CameraFormat::interval) { onSet(SetSettings(intervalSec = it)) }
+            SettingRow("Shots", IntervalShotOptions, state.intervalShots, CameraFormat::shots) { onSet(SetSettings(intervalShots = it)) }
+        }
+    }
+}
+
+private fun driveLabel(drive: String) = when (drive) {
+    Drive.BURST -> "Burst"
+    Drive.INTERVAL -> "Interval"
+    else -> "Single"
 }
 
 @Composable
@@ -204,6 +303,7 @@ private fun <T> SettingRow(title: String, options: List<T>, selected: T, label: 
 @Composable
 private fun Viewfinder(
     state: CameraState,
+    proOpen: Boolean,
     onSet: (SetSettings) -> Unit,
     onFocus: (Float, Float) -> Unit,
     content: @Composable () -> Unit,
@@ -247,13 +347,19 @@ private fun Viewfinder(
         FocusRing(state.focusX, state.focusY)
         Countdown(state.countdown, Modifier.align(Alignment.Center))
         Column(
-            Modifier.align(Alignment.BottomCenter).padding(bottom = 16.dp),
+            Modifier.align(Alignment.BottomCenter).padding(start = 12.dp, end = 12.dp, bottom = 16.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            AnimatedVisibility(visible = state.focusX != null && state.exposureMax > state.exposureMin, enter = fadeIn(), exit = fadeOut()) {
-                ExposureSlider(state, onSet)
+            if (proOpen) {
+                ProPanel(state, onSet)
+            } else {
+                // Manual exposure ignores compensation, so the brightness slider only shows in auto.
+                val showBrightness = state.focusX != null && state.exposureMax > state.exposureMin && !state.manualExposure
+                AnimatedVisibility(visible = showBrightness, enter = fadeIn(), exit = fadeOut()) {
+                    ExposureSlider(state, onSet)
+                }
+                ZoomPills(state, zoom, onSet)
             }
-            ZoomPills(state, zoom, onSet)
         }
     }
 }
@@ -360,21 +466,79 @@ private fun BottomBar(
     onShutter: () -> Unit,
     bottomStart: @Composable () -> Unit,
 ) {
-    Row(
-        Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 32.dp, vertical = 24.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) { bottomStart() }
-        ShutterButton(onClick = onShutter)
-        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
-            if (state.hasFront) {
-                GlassIconButton(
-                    Icons.Rounded.Cameraswitch,
-                    "Switch camera",
-                    { onSet(SetSettings(lens = if (state.lens == Lens.BACK) Lens.FRONT else Lens.BACK)) },
-                    Modifier.size(56.dp),
-                )
+    Column(Modifier.fillMaxWidth().navigationBarsPadding(), horizontalAlignment = Alignment.CenterHorizontally) {
+        ModeStrip(state, onSet)
+        Row(
+            Modifier.fillMaxWidth().padding(start = 32.dp, end = 32.dp, top = 8.dp, bottom = 20.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            BottomRowContent(state, onSet, onShutter, bottomStart)
+        }
+    }
+}
+
+/** Pixel-style mode switcher. Only modes this lens supports are listed. */
+@Composable
+private fun ModeStrip(state: CameraState, onSet: (SetSettings) -> Unit) {
+    Box(Modifier.height(48.dp), contentAlignment = Alignment.Center) {
+        if (state.capturing && state.mode == Mode.NIGHT) {
+            Text("Hold still…", color = Color.White, style = MaterialTheme.typography.labelLarge)
+        } else if (state.modes.size > 1 && !state.recording) { // Modes are locked mid-recording.
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                state.modes.forEach { mode ->
+                    val selected = mode == state.mode
+                    Surface(
+                        onClick = { onSet(SetSettings(mode = mode)) },
+                        shape = CircleShape,
+                        color = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+                        contentColor = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else Color.White,
+                        modifier = Modifier.height(40.dp),
+                    ) {
+                        Box(Modifier.padding(horizontal = 16.dp), contentAlignment = Alignment.Center) {
+                            Text(modeLabel(mode), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
             }
+        }
+    }
+}
+
+private fun modeLabel(mode: String) = when (mode) {
+    Mode.VIDEO -> "Video"
+    Mode.NIGHT -> "Night"
+    Mode.PORTRAIT -> "Portrait"
+    else -> "Photo"
+}
+
+@Composable
+private fun RowScope.BottomRowContent(
+    state: CameraState,
+    onSet: (SetSettings) -> Unit,
+    onShutter: () -> Unit,
+    bottomStart: @Composable () -> Unit,
+) {
+    Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) { bottomStart() }
+    Box(contentAlignment = Alignment.Center) {
+        // During a run the shutter is a stop button and must stay pressable.
+        ShutterButton(
+            onClick = onShutter,
+            enabled = !state.capturing || state.sequenceRunning,
+            stop = state.sequenceRunning || state.recording,
+            record = state.mode == Mode.VIDEO,
+        )
+        if (state.capturing && !state.sequenceRunning) {
+            CircularProgressIndicator(Modifier.size(84.dp), color = Color.White, strokeWidth = 4.dp)
+        }
+    }
+    Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+        if (state.hasFront && !state.recording) {
+            GlassIconButton(
+                Icons.Rounded.Cameraswitch,
+                "Switch camera",
+                { onSet(SetSettings(lens = if (state.lens == Lens.BACK) Lens.FRONT else Lens.BACK)) },
+                Modifier.size(56.dp),
+            )
         }
     }
 }

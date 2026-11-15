@@ -66,6 +66,10 @@ All integers big-endian.
 
 Max frame payload: 4 MiB. Larger media is split into MEDIA_CHUNKs.
 
+The preview stream keeps running while recording (ImageAnalysis alongside VideoCapture), so the remote watches live. Video is always 16:9.
+Stream frames are never mirrored; the remote flips its view when `lens == front && mirror`, so it shows what will be saved.
+In extension modes where the phone can't run ImageAnalysis, the camera streams copies of its own viewfinder instead (~15 fps).
+
 Preview frames, the saved photo and the camera phone's own viewfinder all share one aspect ratio (`ratio`), cropped to the same viewport, so every screen frames the shot identically.
 
 Preview v1 = JPEG frames (simple, decodes everywhere). Remote acks frames (`preview.ack`) and Camera
@@ -116,16 +120,16 @@ remembered token, rejoining the Wi-Fi Direct group first if it was lost, for abo
 |-----|--------|
 | `preview.ack` | `seq` |
 | `preview` | `on` (bool). Remote app hidden → `false`: camera stops sending frames until `true` |
-| `capture.photo` | `id`, `timer` (s, 0–10), `burst` (count, default 1) |
+| `capture.photo` | `id`. The shutter: uses the camera's current `timer` and `drive`. During a countdown it cancels the countdown; during a burst/interval run it stops the run. In `video` mode it starts/stops recording |
 | `video.start` / `video.stop` | `id` |
-| `set` | any of: `lens` (`back`/`front`), `zoom` (ratio), `exposure` (EV index), `flash` (`off`/`auto`/`on`), `timer` (0/3/10), `ratio` (`4:3`/`16:9`), `grid` (`off`/`3x3`/`4x4`), `sound` (bool). Absent = unchanged |
+| `set` | any of: `lens` (`back`/`front`), `mode` (`photo`/`video`/`night`/`portrait`), `torch` (video only), `zoom` (ratio), `exposure` (EV index), `flash` (`off`/`auto`/`on`), `timer` (0/3/10), `ratio` (`4:3`/`16:9`), `resolution` (`"WxH"` from `resolutions`), `hdr`, `mirror`, `grid` (`off`/`3x3`/`4x4`), `sound`, pro: `manualExposure`, `iso`, `shutterNs`, `wb` (`auto`/`daylight`/`cloudy`/`incandescent`/`fluorescent`), `manualFocus`, `focusDistance` (diopters, 0 = ∞), `drive` (`single`/`burst`/`interval`), `burstCount` (5/10/20), `intervalSec` (2/5/10/30/60), `intervalShots` (10/30/100, 0 = until stopped). Absent = unchanged; drive settings are ignored while a run is going |
 | `focus` | `x`, `y` — 0..1 of the upright frame |
 | `save` | `onCamera` (bool), `onRemote` (bool) |
 
 ### Camera → Remote
 | `t` | Fields |
 |-----|--------|
-| `state` | `camera`: full settings + capabilities (`zoomMin/Max`, `exposureMin/Max/Step`, `hasFlash`, `hasFront`), `countdown` (s left on self-timer), `focusX/Y` (ring position), `paused` (camera app in the background: call, other app). Sent on connect and on every change; the remote renders its UI from it |
+| `state` | `camera`: full settings + capabilities (`zoomMin/Max`, `exposureMin/Max/Step`, `hasFlash`, `hasFront`), `countdown` (s left on self-timer), `focusX/Y` (ring position), `paused` (camera app in the background: call, other app), `capturing`, `recording` + `recordingSeconds`, `torch`, run progress (`sequenceRunning`, `sequenceTaken`, `sequenceTotal` (0 = open-ended), `nextShotIn`), supported `modes`, `resolutions`, `hasHdr`, and pro ranges (`manualSupported`, `isoMin/Max`, `shutterMinNs/MaxNs`, `focusMax`, `wbModes`). Pro settings apply only in Photo mode without HDR (`proAvailable`). Sent on connect and on every change; the remote renders its UI from it |
 | `capture.done` | `id` (0 = local shutter), `name` — photo saved on Camera |
 | `stream` | `level` (0 = lowest), `levels`, `width`, `height` (current preview frame), `fps` (delivered), `rttMs` (frame sent → ack). About once a second |
 | `media.begin` | `transferId`, `kind` (`photo`/`video`), `mime`, `size`, `name`, `id` |

@@ -84,7 +84,9 @@ fun CameraScreen(onBack: () -> Unit, vm: CameraViewModel = viewModel()) {
         vm.start() // Wi-Fi Direct is optional; without it the QR still works on a shared Wi-Fi.
     }
     LaunchedEffect(Unit) {
-        val needed = listOf(Manifest.permission.CAMERA, WifiDirectHost.permission).filterNot(::granted)
+        // Mic for video sound; without it videos record silently.
+        val needed = listOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO, WifiDirectHost.permission)
+            .filterNot(::granted)
         if (needed.isEmpty()) vm.start() else launcher.launch(needed.toTypedArray())
     }
     LightSystemBarIcons()
@@ -147,16 +149,24 @@ fun CameraScreen(onBack: () -> Unit, vm: CameraViewModel = viewModel()) {
 @Composable
 private fun CameraPreview(vm: CameraViewModel) {
     val lifecycleOwner = LocalLifecycleOwner.current
+    val engine = vm.engine
+    var view by remember { mutableStateOf<PreviewView?>(null) }
     DisposableEffect(lifecycleOwner) {
-        vm.controller.bindToLifecycle(lifecycleOwner)
-        onDispose { vm.controller.unbind() }
+        engine.controller.bindToLifecycle(lifecycleOwner)
+        // Extension modes that can't feed ImageAnalysis stream a copy of this viewfinder instead.
+        engine.previewBitmap = { view?.bitmap }
+        onDispose {
+            engine.previewBitmap = null
+            engine.controller.unbind()
+        }
     }
     AndroidView(
         factory = {
             PreviewView(it).apply {
                 // The box around us already has the photo's aspect ratio; FIT never crops the shot.
                 scaleType = PreviewView.ScaleType.FIT_CENTER
-                controller = vm.controller
+                controller = engine.controller
+                view = this
             }
         },
         modifier = Modifier.fillMaxSize(),

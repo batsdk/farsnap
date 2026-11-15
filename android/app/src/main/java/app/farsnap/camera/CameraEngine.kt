@@ -1,0 +1,666 @@
+package app.farsnap.camera
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.app.Application
+import android.content.pm.PackageManager
+import android.content.ContentValues
+import android.graphics.Bitmap
+import android.graphics.ImageFormat
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraMetadata
+import android.hardware.camera2.CaptureRequest
+import android.hardware.display.DisplayManager
+import android.media.MediaActionSound
+import android.net.Uri
+import android.os.Build
+import android.os.SystemClock
+import android.provider.MediaStore
+import android.util.Log
+import android.util.Size
+import android.view.Display
+import androidx.annotation.OptIn
+import androidx.camera.camera2.interop.Camera2CameraControl
+import androidx.camera.camera2.interop.Camera2CameraInfo
+import androidx.camera.camera2.interop.CaptureRequestOptions
+import androidx.camera.camera2.interop.ExperimentalCamera2Interop
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.DisplayOrientedMeteringPointFactory
+import androidx.camera.core.FocusMeteringAction
+import androidx.camera.core.ImageAnalysis
+import androidx.camera.core.ImageCapture
+import androidx.camera.core.ImageCaptureException
+import androidx.camera.core.ZoomState
+import androidx.camera.core.resolutionselector.AspectRatioStrategy
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
+import androidx.camera.extensions.ExtensionMode
+import androidx.camera.extensions.ExtensionsManager
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.video.FallbackStrategy
+import androidx.camera.video.MediaStoreOutputOptions
+import androidx.camera.video.Quality
+import androidx.camera.video.QualitySelector
+import androidx.camera.video.Recording
+import androidx.camera.video.VideoRecordEvent
+import androidx.camera.view.CameraController
+import androidx.camera.view.video.AudioConfig
+import androidx.camera.view.LifecycleCameraController
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Observer
+import app.farsnap.camera.CameraFormat.Dim
+import app.farsnap.link.BurstOptions
+import app.farsnap.link.CameraState
+import app.farsnap.link.Drive
+import app.farsnap.link.IntervalOptions
+import app.farsnap.link.IntervalShotOptions
+import app.farsnap.link.Flash
+import app.farsnap.link.Lens
+import app.farsnap.link.Mode
+import app.farsnap.link.Ratio
+import app.farsnap.link.SetSettings
+import app.farsnap.link.WhiteBalance
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+
+private const val TAG = "FarsnapEngine"
+private const val FOCUS_RING_MS = 4_000L
+/** Longer exposures make the live preview unusable; 1/2 s is plenty for a phone on a tripod. */
+private const val MAX_SHUTTER_NS = 500_000_000L
+/** Don't let one stuck burst shot stall the rest. */
+private const val BURST_SHOT_TIMEOUT_MS = 3_000L
+
+/**
+ * Owns the camera: CameraX controller, extension modes (Night, Portrait, HDR), Camera2 pro controls,
+ * capture. [state] is the single source of truth that both phones render. Main thread only.
+ */
+@OptIn(ExperimentalCamera2Interop::class)
+class CameraEngine(
+    private val app: Application,
+    private val scope: CoroutineScope,
+    analyzer: ImageAnalysis.Analyzer,
+    analyzerExecutor: java.util.concurrent.Executor,
+) {
+    private val _state = MutableStateFlow(CameraState())
+    val state: StateFlow<CameraState> = _state.asStateFlow()
+
+    private val _streamFromPreview = MutableStateFlow(false)
+    /**
+     * True when the current extension can't run ImageAnalysis alongside it (common for Night and
+     * Portrait): the remote stream then copies the viewfinder via [previewBitmap] instead.
+     */
+    val streamFromPreview: StateFlow<Boolean> = _streamFromPreview.asStateFlow()
+
+    /** Set by the screen: grabs the on-screen viewfinder (PreviewView.bitmap). */
+    var previewBitmap: (() -> Bitmap?)? = null
+
+    /** Called after each photo is saved (or fails) with the request id from [shutter]. */
+    var onCaptured: ((requestId: Int, name: String, uri: Uri?) -> Unit)? = null
+    var onCaptureFailed: ((requestId: Int, message: String) -> Unit)? = null
+
+    val controller = LifecycleCameraController(app).apply {
+        isTapToFocusEnabled = false // Focus and zoom go through focus()/apply() so the remote sees them.
+        isPinchToZoomEnabled = false
+        setEnabledUseCases(CameraController.IMAGE_CAPTURE or CameraController.IMAGE_ANALYSIS)
+        imageCaptureMode = ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY
+        imageAnalysisBackpressureStrategy = ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST
+        imageAnalysisOutputImageFormat = ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888
+        setImageAnalysisAnalyzer(analyzerExecutor, analyzer)
+    }
+
+    private val mainExecutor = ContextCompat.getMainExecutor(app)
+    private val shutterSound = MediaActionSound().apply {
+        load(MediaActionSound.SHUTTER_CLICK)
+        load(MediaActionSound.START_VIDEO_RECORDING)
+        load(MediaActionSound.STOP_VIDEO_RECORDING)
+    }
+    private var extensions: ExtensionsManager? = null
+    private var highResSizes: Set<Dim> = emptySet()
+    /** Zoom to restore after the camera restarts (ratio/mode changes rebind it at 1×). */
+    private var restoreZoom: Float? = null
+    private var timerJob: Job? = null
+    private var sequenceJob: Job? = null
+    private var recording: Recording? = null
+    private var focusJob: Job? = null
+
+    private val zoomObserver = Observer<ZoomState> { zoom ->
+        restoreZoom?.let { target ->
+            restoreZoom = null
+            controller.setZoomRatio(target.coerceIn(zoom.minZoomRatio, zoom.maxZoomRatio))
+        }
+        _state.update { it.copy(zoom = zoom.zoomRatio, zoomMin = zoom.minZoomRatio, zoomMax = zoom.maxZoomRatio) }
+        onCameraBound() // Zoom state changes whenever a (new) camera is bound.
+    }
+
+    init {
+        applyResolutionSelectors()
+        controller.zoomState.observeForever(zoomObserver)
+        controller.initializationFuture.addListener({ onCameraBound() }, mainExecutor)
+        val providerFuture = ProcessCameraProvider.getInstance(app)
+        providerFuture.addListener({
+            val extFuture = ExtensionsManager.getInstanceAsync(app, providerFuture.get())
+            extFuture.addListener({
+                extensions = runCatching { extFuture.get() }.getOrNull()
+                refreshModes()
+            }, mainExecutor)
+        }, mainExecutor)
+    }
+
+    // region Settings
+
+    fun apply(set: SetSettings) {
+        val s = _state.value
+        set.lens?.takeIf { it != s.lens && !s.recording }?.let { lens ->
+            _state.update { it.copy(lens = lens, exposure = 0, focusX = null, focusY = null, manualFocus = false) }
+            refreshModes() // Front cameras often lack Night/Portrait.
+            rebindSelector()
+        }
+        set.mode?.takeIf { it != s.mode && it in s.modes && !s.recording }?.let { mode ->
+            restoreZoom = s.zoom
+            if (s.torch) controller.enableTorch(false) // Torch is a video-only light.
+            _state.update { it.copy(mode = mode, torch = false) }
+            if (_state.value.effectiveRatio != s.effectiveRatio) applyResolutionSelectors()
+            rebindSelector()
+        }
+        set.torch?.takeIf { s.mode == Mode.VIDEO && s.hasFlash }?.let { torch ->
+            controller.enableTorch(torch)
+            _state.update { it.copy(torch = torch) }
+        }
+        set.hdr?.takeIf { it != s.hdr }?.let { hdr ->
+            restoreZoom = s.zoom
+            _state.update { it.copy(hdr = hdr) }
+            rebindSelector()
+        }
+        set.zoom?.let { controller.setZoomRatio(it.coerceIn(s.zoomMin, s.zoomMax)) }
+        set.exposure?.let { index ->
+            val clamped = index.coerceIn(s.exposureMin, s.exposureMax)
+            controller.cameraControl?.setExposureCompensationIndex(clamped)
+            _state.update { it.copy(exposure = clamped) }
+            if (s.focusX != null) scheduleFocusRingHide() // Keep the brightness slider up while dragging.
+        }
+        set.flash?.let { flash ->
+            controller.imageCaptureFlashMode = when (flash) {
+                Flash.ON -> ImageCapture.FLASH_MODE_ON
+                Flash.AUTO -> ImageCapture.FLASH_MODE_AUTO
+                else -> ImageCapture.FLASH_MODE_OFF
+            }
+            _state.update { it.copy(flash = flash) }
+        }
+        set.timer?.let { timer -> _state.update { it.copy(timer = timer) } }
+        set.ratio?.takeIf { it != s.ratio }?.let { ratio ->
+            restoreZoom = s.zoom
+            // The chosen size belongs to the old ratio; fall back to the largest of the new one.
+            _state.update { it.copy(ratio = ratio, resolution = null, focusX = null, focusY = null) }
+            applyResolutionSelectors()
+        }
+        set.resolution?.takeIf { it != s.resolution && it in s.resolutions }?.let { size ->
+            restoreZoom = s.zoom
+            _state.update { it.copy(resolution = size) }
+            applyResolutionSelectors()
+        }
+        set.mirror?.let { mirror -> _state.update { it.copy(mirror = mirror) } }
+        if (!s.sequenceRunning) { // Changing the plan mid-run would make the progress meaningless.
+            set.drive?.takeIf { it in Drive.all }?.let { drive -> _state.update { it.copy(drive = drive) } }
+            set.burstCount?.takeIf { it in BurstOptions }?.let { n -> _state.update { it.copy(burstCount = n) } }
+            set.intervalSec?.takeIf { it in IntervalOptions }?.let { sec -> _state.update { it.copy(intervalSec = sec) } }
+            set.intervalShots?.takeIf { it in IntervalShotOptions }?.let { n -> _state.update { it.copy(intervalShots = n) } }
+            if (set.drive != null) applyCaptureMode()
+        }
+        set.grid?.let { grid -> _state.update { it.copy(grid = grid) } }
+        set.sound?.let { sound -> _state.update { it.copy(sound = sound) } }
+
+        val pro = set.manualExposure != null || set.iso != null || set.shutterNs != null ||
+            set.wb != null || set.manualFocus != null || set.focusDistance != null
+        if (pro) {
+            _state.update {
+                it.copy(
+                    manualExposure = set.manualExposure ?: it.manualExposure,
+                    iso = (set.iso ?: it.iso).coerceIn(it.isoMin, it.isoMax),
+                    shutterNs = (set.shutterNs ?: it.shutterNs).coerceIn(it.shutterMinNs, it.shutterMaxNs),
+                    wb = set.wb?.takeIf { wb -> wb in it.wbModes } ?: it.wb,
+                    manualFocus = set.manualFocus ?: it.manualFocus,
+                    focusDistance = (set.focusDistance ?: it.focusDistance).coerceIn(0f, it.focusMax),
+                    // A manual focus point replaces the tap-to-focus ring.
+                    focusX = if (set.manualFocus == true) null else it.focusX,
+                    focusY = if (set.manualFocus == true) null else it.focusY,
+                )
+            }
+            applyPro()
+        }
+    }
+
+    /** Camera screen left the foreground (call, other app): tell the remote why the preview stopped. */
+    fun setPaused(paused: Boolean) = _state.update { it.copy(paused = paused) }
+
+    /** Tap to focus; [x], [y] are 0..1 of the upright frame (same on both phones). Leaves manual focus. */
+    fun focus(x: Float, y: Float) {
+        val info = controller.cameraInfo ?: return
+        if (_state.value.manualFocus) {
+            _state.update { it.copy(manualFocus = false) }
+            applyPro()
+        }
+        val display = app.getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)
+        val point = DisplayOrientedMeteringPointFactory(display, info, 1f, 1f).createPoint(x, y)
+        controller.cameraControl?.startFocusAndMetering(
+            FocusMeteringAction.Builder(point).setAutoCancelDuration(5, TimeUnit.SECONDS).build(),
+        )
+        _state.update { it.copy(focusX = x, focusY = y) }
+        scheduleFocusRingHide()
+    }
+
+    private fun scheduleFocusRingHide() {
+        focusJob?.cancel()
+        focusJob = scope.launch {
+            delay(FOCUS_RING_MS)
+            _state.update { it.copy(focusX = null, focusY = null) }
+        }
+    }
+
+    // endregion
+
+    // region Camera selection: lens + extension mode
+
+    private fun baseSelector() =
+        if (_state.value.lens == Lens.FRONT) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
+
+    private fun extensionMode(s: CameraState): Int = when {
+        s.mode == Mode.NIGHT -> ExtensionMode.NIGHT
+        s.mode == Mode.PORTRAIT -> ExtensionMode.BOKEH
+        s.mode == Mode.PHOTO && s.hdr -> ExtensionMode.HDR
+        else -> ExtensionMode.NONE
+    }
+
+    private fun available(mode: Int): Boolean =
+        runCatching { extensions?.isExtensionAvailable(baseSelector(), mode) == true }.getOrDefault(false)
+
+    /** Which modes this lens supports; drops the current mode/HDR if they're gone (e.g. after a lens switch). */
+    private fun refreshModes() {
+        val modes = buildList {
+            add(Mode.PHOTO)
+            add(Mode.VIDEO)
+            if (available(ExtensionMode.NIGHT)) add(Mode.NIGHT)
+            if (available(ExtensionMode.BOKEH)) add(Mode.PORTRAIT)
+        }
+        val hasHdr = available(ExtensionMode.HDR)
+        _state.update {
+            it.copy(
+                modes = modes,
+                mode = if (it.mode in modes) it.mode else Mode.PHOTO,
+                hasHdr = hasHdr,
+                hdr = it.hdr && hasHdr,
+            )
+        }
+        rebindSelector()
+    }
+
+    private fun rebindSelector() {
+        val s = _state.value
+        val ext = extensionMode(s)
+        val manager = extensions
+        val selector = if (ext != ExtensionMode.NONE && manager != null && available(ext)) {
+            manager.getExtensionEnabledCameraSelector(baseSelector(), ext)
+        } else {
+            baseSelector()
+        }
+        val analysisOk = ext == ExtensionMode.NONE || manager == null ||
+            runCatching { manager.isImageAnalysisSupported(baseSelector(), ext) }.getOrDefault(false)
+        // Video keeps ImageAnalysis next to the recorder, so the remote's live preview never stops.
+        // Phones that can't run three streams get them merged by CameraX (stream sharing).
+        val main = if (s.mode == Mode.VIDEO) CameraController.VIDEO_CAPTURE else CameraController.IMAGE_CAPTURE
+        controller.setEnabledUseCases(main or (if (analysisOk) CameraController.IMAGE_ANALYSIS else 0))
+        _streamFromPreview.value = !analysisOk
+        if (controller.cameraSelector != selector) controller.cameraSelector = selector
+        applyCaptureMode() // Burst falls back to single in extension modes.
+        applyPro()
+    }
+
+    // endregion
+
+    // region Capabilities, resolution, pro controls
+
+    private fun onCameraBound() {
+        val info = controller.cameraInfo ?: return
+        val exposure = info.exposureState
+        val hasFront = runCatching { controller.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA) }.getOrDefault(false)
+        _state.update {
+            it.copy(
+                hasFront = hasFront,
+                hasFlash = info.hasFlashUnit(),
+                exposure = exposure.exposureCompensationIndex,
+                exposureMin = exposure.exposureCompensationRange.lower,
+                exposureMax = exposure.exposureCompensationRange.upper,
+                exposureStep = exposure.exposureCompensationStep.toFloat(),
+            )
+        }
+        readCharacteristics()
+        applyPro() // Interop options belong to the camera instance; re-send after every rebind.
+    }
+
+    /** Pro ranges + photo sizes from Camera2. Any failure just hides the feature. */
+    private fun readCharacteristics() {
+        val c2 = runCatching { Camera2CameraInfo.from(controller.cameraInfo ?: return) }.getOrNull() ?: return
+        fun <T> get(key: CameraCharacteristics.Key<T>): T? = runCatching { c2.getCameraCharacteristic(key) }.getOrNull()
+
+        val capabilities = get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)?.toList().orEmpty()
+        val iso = get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)
+        val shutter = get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)
+        val minFocus = get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
+        val wbModes = get(CameraCharacteristics.CONTROL_AWB_AVAILABLE_MODES)?.toList().orEmpty()
+            .mapNotNull { mode -> WB_MODES.entries.find { it.value == mode }?.key }
+            .ifEmpty { listOf(WhiteBalance.AUTO) }
+        val manual = CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR in capabilities && iso != null && shutter != null
+
+        val map = get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+        val normal = map?.getOutputSizes(ImageFormat.JPEG).orEmpty().map { Dim(it.width, it.height) }
+        val high = map?.getHighResolutionOutputSizes(ImageFormat.JPEG).orEmpty().map { Dim(it.width, it.height) }
+        highResSizes = high.toSet()
+        val ratio = if (_state.value.ratio == Ratio.R16_9) 16f / 9f else 4f / 3f
+        val sizes = CameraFormat.resolutionOptions(normal, high, ratio).map { it.toString() }
+
+        _state.update {
+            it.copy(
+                manualSupported = manual,
+                isoMin = iso?.lower ?: it.isoMin,
+                isoMax = iso?.upper ?: it.isoMax,
+                iso = it.iso.coerceIn(iso?.lower ?: it.isoMin, iso?.upper ?: it.isoMax),
+                shutterMinNs = shutter?.lower ?: it.shutterMinNs,
+                shutterMaxNs = shutter?.upper?.coerceAtMost(MAX_SHUTTER_NS) ?: it.shutterMaxNs,
+                focusMax = minFocus,
+                wbModes = wbModes,
+                wb = if (it.wb in wbModes) it.wb else WhiteBalance.AUTO,
+                resolutions = sizes,
+                resolution = it.resolution?.takeIf { size -> size in sizes },
+            )
+        }
+    }
+
+    /** Preview, photo and remote stream share one aspect ratio, so every screen frames the shot alike. */
+    private fun applyResolutionSelectors() {
+        val s = _state.value
+        val aspect = if (s.effectiveRatio == Ratio.R16_9) AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY
+        else AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY
+        // Top of the adaptive-quality ladder; lower levels are scaled down in software, so no rebind.
+        val streamSize = if (s.effectiveRatio == Ratio.R16_9) Size(1280, 720) else Size(960, 720)
+        controller.previewResolutionSelector = ResolutionSelector.Builder().setAspectRatioStrategy(aspect).build()
+        val chosen = CameraFormat.parse(s.resolution)
+        controller.imageCaptureResolutionSelector = ResolutionSelector.Builder()
+            .setAspectRatioStrategy(aspect)
+            .apply {
+                if (chosen == null) {
+                    setResolutionStrategy(ResolutionStrategy.HIGHEST_AVAILABLE_STRATEGY)
+                } else {
+                    setResolutionStrategy(
+                        ResolutionStrategy(Size(chosen.width, chosen.height), ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER),
+                    )
+                    // 50 MP-style sensor modes are only offered when explicitly allowed.
+                    if (chosen in highResSizes) setAllowedResolutionMode(ResolutionSelector.PREFER_HIGHER_RESOLUTION_OVER_CAPTURE_RATE)
+                }
+            }
+            .build()
+        controller.videoCaptureQualitySelector = QualitySelector.from(
+            Quality.HIGHEST,
+            FallbackStrategy.lowerQualityOrHigherThan(Quality.HIGHEST),
+        )
+        controller.imageAnalysisResolutionSelector = ResolutionSelector.Builder()
+            .setAspectRatioStrategy(aspect)
+            .setResolutionStrategy(ResolutionStrategy(streamSize, ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER))
+            .build()
+    }
+
+    /** Sends the full set of pro overrides (an empty set hands everything back to auto). */
+    private fun applyPro() {
+        val control = controller.cameraControl ?: return
+        val s = _state.value
+        val options = CaptureRequestOptions.Builder()
+        if (s.proAvailable) {
+            if (s.manualExposure) {
+                options.setCaptureRequestOption(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF)
+                options.setCaptureRequestOption(CaptureRequest.SENSOR_SENSITIVITY, s.iso)
+                options.setCaptureRequestOption(CaptureRequest.SENSOR_EXPOSURE_TIME, s.shutterNs)
+            }
+            WB_MODES[s.wb]?.takeIf { s.wb != WhiteBalance.AUTO }?.let {
+                options.setCaptureRequestOption(CaptureRequest.CONTROL_AWB_MODE, it)
+            }
+            if (s.manualFocus && s.focusMax > 0f) {
+                options.setCaptureRequestOption(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_OFF)
+                options.setCaptureRequestOption(CaptureRequest.LENS_FOCUS_DISTANCE, s.focusDistance)
+            }
+        }
+        runCatching { Camera2CameraControl.from(control).setCaptureRequestOptions(options.build()) }
+            .onFailure { Log.w(TAG, "Pro controls not applied", it) }
+    }
+
+    // endregion
+
+    // region Capture
+
+    /**
+     * Shutter from either phone. During a countdown it cancels the countdown; during a burst or
+     * interval run it stops the run (like the Pixel camera).
+     */
+    fun shutter(requestId: Int = 0) {
+        if (_state.value.countdown > 0) {
+            timerJob?.cancel()
+            _state.update { it.copy(countdown = 0) }
+            return
+        }
+        if (sequenceJob?.isActive == true) {
+            sequenceJob?.cancel()
+            return
+        }
+        val s = _state.value
+        if (s.mode == Mode.VIDEO) {
+            val active = recording
+            if (active != null) {
+                active.stop()
+            } else {
+                timerJob = scope.launch {
+                    for (left in s.timer downTo 1) {
+                        _state.update { it.copy(countdown = left) }
+                        delay(1_000)
+                    }
+                    _state.update { it.copy(countdown = 0) }
+                    startRecording(requestId)
+                }
+            }
+            return
+        }
+        if (s.capturing) return // Night captures take a moment; don't queue up shots.
+        timerJob = scope.launch {
+            for (left in s.timer downTo 1) {
+                _state.update { it.copy(countdown = left) }
+                delay(1_000)
+            }
+            _state.update { it.copy(countdown = 0) }
+            when (s.effectiveDrive) {
+                Drive.BURST -> runSequence(total = s.burstCount) { burst(requestId, s.burstCount, it) }
+                Drive.INTERVAL -> runSequence(total = s.intervalShots) { interval(requestId, s.intervalSec, s.intervalShots, it) }
+                else -> {
+                    _state.update { it.copy(capturing = true) }
+                    try {
+                        takePhoto(requestId).saved.await()
+                    } finally {
+                        _state.update { it.copy(capturing = false) }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun runSequence(total: Int, block: suspend (folder: String) -> Unit) {
+        val kind = if (_state.value.effectiveDrive == Drive.BURST) "Burst" else "Interval"
+        val folder = kind + "_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+        sequenceJob = scope.launch {
+            _state.update { it.copy(sequenceRunning = true, sequenceTaken = 0, sequenceTotal = total, nextShotIn = 0) }
+            try {
+                block(folder)
+            } finally {
+                _state.update { it.copy(sequenceRunning = false, nextShotIn = 0, capturing = false) }
+            }
+        }
+    }
+
+    /** Fires the next shot as soon as the sensor has captured the previous one; saves finish in the background. */
+    private suspend fun burst(requestId: Int, count: Int, folder: String) {
+        _state.update { it.copy(capturing = true) }
+        val shots = (1..count).map { index ->
+            takePhoto(requestId, folder, index).also { shot ->
+                withTimeoutOrNull(BURST_SHOT_TIMEOUT_MS) { shot.started.await() }
+            }
+        }
+        shots.forEach { it.saved.await() }
+    }
+
+    /** One shot every [seconds], timed from the start of each shot, for [total] shots (0 = until stopped). */
+    private suspend fun interval(requestId: Int, seconds: Int, total: Int, folder: String) {
+        var index = 0
+        while (total == 0 || index < total) {
+            index++
+            val startedAt = SystemClock.elapsedRealtime()
+            _state.update { it.copy(capturing = true, nextShotIn = 0) }
+            takePhoto(requestId, folder, index).saved.await() // A failed shot (camera paused) is skipped.
+            _state.update { it.copy(capturing = false) }
+            if (total != 0 && index >= total) break
+            val next = startedAt + seconds * 1_000L
+            while (true) {
+                val left = next - SystemClock.elapsedRealtime()
+                if (left <= 0) break
+                _state.update { it.copy(nextShotIn = ((left + 999) / 1_000).toInt()) }
+                delay(minOf(left, 1_000L))
+            }
+        }
+    }
+
+    /** Records to Movies/Farsnap; with sound if the mic permission was granted. */
+    @SuppressLint("MissingPermission") // Checked right here; without it the video is silent.
+    private fun startRecording(requestId: Int) {
+        val name = "Farsnap_" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+            put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/Farsnap")
+            }
+        }
+        val output = MediaStoreOutputOptions.Builder(app.contentResolver, MediaStore.Video.Media.EXTERNAL_CONTENT_URI)
+            .setContentValues(values)
+            .build()
+        val mic = ContextCompat.checkSelfPermission(app, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        recording = controller.startRecording(output, AudioConfig.create(mic), mainExecutor) { event ->
+            when (event) {
+                is VideoRecordEvent.Start -> {
+                    if (_state.value.sound || mustPlayShutterSound()) shutterSound.play(MediaActionSound.START_VIDEO_RECORDING)
+                    _state.update { it.copy(recording = true, recordingSeconds = 0) }
+                }
+                is VideoRecordEvent.Status -> {
+                    val seconds = (event.recordingStats.recordedDurationNanos / 1_000_000_000L).toInt()
+                    // Status fires many times a second; only a new second is worth mirroring to the remote.
+                    if (seconds != _state.value.recordingSeconds) _state.update { it.copy(recordingSeconds = seconds) }
+                }
+                is VideoRecordEvent.Finalize -> {
+                    recording = null
+                    _state.update { it.copy(recording = false, recordingSeconds = 0) }
+                    if (_state.value.sound || mustPlayShutterSound()) shutterSound.play(MediaActionSound.STOP_VIDEO_RECORDING)
+                    val uri = event.outputResults.outputUri
+                    // Some errors (e.g. camera taken away by a phone call) still leave a playable file.
+                    if (uri != Uri.EMPTY) {
+                        onCaptured?.invoke(requestId, name, uri)
+                    } else {
+                        Log.e(TAG, "Recording failed: ${event.error}", event.cause)
+                        onCaptureFailed?.invoke(requestId, "Video couldn't be saved (error ${event.error})")
+                    }
+                }
+            }
+        }
+    }
+
+    private class Shot(val started: CompletableDeferred<Unit>, val saved: CompletableDeferred<Boolean>)
+
+    /** Starts one capture. Burst and interval shots go into their own folder so runs stay together. */
+    private fun takePhoto(requestId: Int, folder: String? = null, index: Int = 0): Shot {
+        val shot = Shot(CompletableDeferred(), CompletableDeferred())
+        val s = _state.value
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date())
+        val name = if (folder == null) "Farsnap_$stamp" else "Farsnap_${folder}_%03d".format(Locale.US, index)
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+            put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/Farsnap" + (folder?.let { "/$it" } ?: ""))
+            }
+        }
+        // Set explicitly, so the controller doesn't apply its own front-camera default.
+        val metadata = ImageCapture.Metadata().apply { isReversedHorizontal = s.lens == Lens.FRONT && s.mirror }
+        val output = ImageCapture.OutputFileOptions.Builder(app.contentResolver, MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+            .setMetadata(metadata)
+            .build()
+        controller.takePicture(
+            output,
+            mainExecutor,
+            object : ImageCapture.OnImageSavedCallback {
+                override fun onCaptureStarted() {
+                    if (_state.value.sound || mustPlayShutterSound()) shutterSound.play(MediaActionSound.SHUTTER_CLICK)
+                    shot.started.complete(Unit)
+                }
+
+                override fun onImageSaved(result: ImageCapture.OutputFileResults) {
+                    if (_state.value.sequenceRunning) _state.update { it.copy(sequenceTaken = it.sequenceTaken + 1) }
+                    onCaptured?.invoke(requestId, name, result.savedUri)
+                    shot.started.complete(Unit)
+                    shot.saved.complete(true)
+                }
+
+                override fun onError(e: ImageCaptureException) {
+                    Log.e(TAG, "Capture failed", e)
+                    onCaptureFailed?.invoke(requestId, e.message.orEmpty())
+                    shot.started.complete(Unit)
+                    shot.saved.complete(false)
+                }
+            },
+        )
+        return shot
+    }
+
+    /** Burst trades a little quality for speed; everything else takes the best-quality path. */
+    private fun applyCaptureMode() {
+        val mode = if (_state.value.effectiveDrive == Drive.BURST) ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY
+        else ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY
+        if (controller.imageCaptureMode != mode) controller.imageCaptureMode = mode
+    }
+
+    /** Some countries (e.g. Japan, Korea) require the shutter sound; silent mode is ignored there. */
+    @SuppressLint("NewApi")
+    private fun mustPlayShutterSound(): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && MediaActionSound.mustPlayShutterSound()
+
+    // endregion
+
+    fun release() {
+        recording?.stop()
+        controller.zoomState.removeObserver(zoomObserver)
+        controller.clearImageAnalysisAnalyzer()
+        shutterSound.release()
+    }
+
+    private companion object {
+        val WB_MODES = mapOf(
+            WhiteBalance.AUTO to CameraMetadata.CONTROL_AWB_MODE_AUTO,
+            WhiteBalance.DAYLIGHT to CameraMetadata.CONTROL_AWB_MODE_DAYLIGHT,
+            WhiteBalance.CLOUDY to CameraMetadata.CONTROL_AWB_MODE_CLOUDY_DAYLIGHT,
+            WhiteBalance.INCANDESCENT to CameraMetadata.CONTROL_AWB_MODE_INCANDESCENT,
+            WhiteBalance.FLUORESCENT to CameraMetadata.CONTROL_AWB_MODE_FLUORESCENT,
+        )
+    }
+}

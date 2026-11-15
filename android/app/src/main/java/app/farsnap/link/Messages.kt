@@ -59,7 +59,7 @@ data class PreviewAck(val seq: Int) : Control
 
 @Serializable
 @SerialName("capture.photo")
-data class CapturePhoto(val id: Int, val timer: Int = 0, val burst: Int = 1) : Control
+data class CapturePhoto(val id: Int) : Control
 
 @Serializable
 @SerialName("state")
@@ -70,13 +70,28 @@ data class StateMessage(val camera: CameraState) : Control
 @SerialName("set")
 data class SetSettings(
     val lens: String? = null,
+    val mode: String? = null,
     val zoom: Float? = null,
     val exposure: Int? = null,
     val flash: String? = null,
+    val torch: Boolean? = null,
     val timer: Int? = null,
     val ratio: String? = null,
+    val resolution: String? = null,
+    val hdr: Boolean? = null,
+    val mirror: Boolean? = null,
     val grid: String? = null,
     val sound: Boolean? = null,
+    val drive: String? = null,
+    val burstCount: Int? = null,
+    val intervalSec: Int? = null,
+    val intervalShots: Int? = null,
+    val manualExposure: Boolean? = null,
+    val iso: Int? = null,
+    val shutterNs: Long? = null,
+    val wb: String? = null,
+    val manualFocus: Boolean? = null,
+    val focusDistance: Float? = null,
 ) : Control
 
 /** Tap to focus at (x, y), 0..1 of the upright frame. */
