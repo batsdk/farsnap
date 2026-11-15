@@ -16,10 +16,12 @@ How SayCheese does it: Wi-Fi Direct on Android, Apple peer-to-peer on iPhone, an
 Android phone hosts its own network + QR code that the iPhone scans and joins. Bluetooth alone is too slow for live preview.
 - [x] Framed TCP transport + handshake (`hello` / `welcome`, pairing code)
 - [x] Dev link: connect by address (emulator ↔ phone via `adb forward`)
-- [ ] Android ↔ Android: Wi-Fi Direct discovery + auto connect, no code needed
+- [ ] Android ↔ Android: Wi-Fi Direct discovery + auto connect, no QR needed (nice-to-have)
 - [ ] Same Wi-Fi fallback: NSD `_farsnap._tcp`
-- [ ] Mixed pairing: Android hosts network, shows QR (ssid/pass/host/port/code)
-- [ ] QR scanner (join from QR)
+- [x] QR pairing: camera hosts Wi-Fi Direct group, shows QR (ssid/pass/hosts/port/code)
+- [x] QR scanner (ML Kit, offline) + join Wi-Fi Direct via system prompt
+- [x] `farsnap://pair` deep link (system camera opens app; `make pair` for emulator)
+- [ ] Verify phone ↔ phone Wi-Fi Direct join on two real devices
 - [ ] Remembered devices (skip code next time)
 - [ ] Auto-reconnect after drop, phone call, or app backgrounded
 - [ ] Keep link alive in background (foreground service) while recording
@@ -34,23 +36,29 @@ Android phone hosts its own network + QR code that the iPhone scans and joins. B
 
 ## 3. Capture
 - [x] Remote shutter → photo
-- [ ] Self-timer (3 / 5 / 10 s) with countdown on both screens
+- [x] Self-timer (3 / 10 s) with countdown on both screens
 - [ ] Burst *(alt)*
 - [ ] Interval / time-lapse photos *(alt)*
-- [ ] Silent mode (no shutter sound where the OS allows it)
-- [ ] Full-resolution HD photos
+- [x] Silent mode (no shutter sound where the OS allows it)
+- [x] Full-resolution HD photos
 - [ ] Shooting modes: Photo / Video / Night
 
 ## 4. Camera controls (remote-driven)
-- [ ] Zoom (pinch + slider, ultra-wide 0.5x where available)
-- [ ] Tap to focus + focus/exposure lock
-- [ ] Exposure / brightness compensation
-- [ ] Flash: off / on / auto / torch
+Pixel-camera style UI, identical on both phones (camera phone = source of truth, `state` / `set`).
+- [x] Same framing on camera, remote and saved photo (WYSIWYG)
+- [x] Zoom (pinch + slider, ultra-wide 0.5x where available)
+- [x] Tap to focus (+ brightness slider) · [ ] focus/exposure lock
+- [x] Exposure / brightness compensation
+- [x] Flash: off / auto / on · [ ] torch (video)
 - [ ] Night mode (CameraX Extensions)
-- [ ] Front / back camera switch
-- [ ] Aspect ratios (4:3, 16:9, 1:1, full)
-- [ ] Grid overlay + level *(alt)*
+- [x] Front / back camera switch
+- [x] Aspect ratios 4:3, 16:9 · [ ] 1:1, full
+- [x] Grid overlay 3×3 / 4×4 · [ ] level *(alt)*
 - [ ] Mirror front camera toggle *(alt)*
+- [ ] Pro controls: ISO, shutter speed, white balance, manual focus (Camera2 interop)
+- [ ] Night mode + Portrait (CameraX Extensions, where the phone supports them)
+- [ ] Photo resolution picker (e.g. 12 MP / 50 MP) + HDR toggle
+- [ ] Mode strip: Photo · Video · Night · Portrait · Time-lapse
 
 ## 5. Video
 - [ ] Remote start / stop recording, timer on both screens
@@ -81,6 +89,7 @@ Android phone hosts its own network + QR code that the iPhone scans and joins. B
 - [ ] Use cases surfaced on home (group photo, photo booth, baby/pet monitor)
 
 ## 10. Polish
+- [x] Material 3 Expressive redesign (home, camera, remote)
 - [ ] Onboarding + permission rationale screens
 - [ ] Adaptive launcher icon + themed icon
 - [ ] Tablet / foldable layouts

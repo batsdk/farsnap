@@ -1,29 +1,43 @@
 package app.farsnap.camera
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
-import android.util.Size
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.camera.core.ImageAnalysis
-import androidx.camera.core.resolutionselector.ResolutionSelector
-import androidx.camera.core.resolutionselector.ResolutionStrategy
-import androidx.camera.view.CameraController
-import androidx.camera.view.LifecycleCameraController
 import androidx.camera.view.PreviewView
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.QrCode2
+import androidx.compose.material.icons.rounded.WifiTethering
+import androidx.compose.material.icons.rounded.WifiTetheringOff
 import androidx.compose.material3.Button
-import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -33,117 +47,165 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import app.farsnap.ui.common.ShutterButton
-import java.util.concurrent.Executors
+import app.farsnap.link.WifiDirectHost
+import app.farsnap.ui.camera.CameraTheme
+import app.farsnap.ui.camera.CameraUi
+import app.farsnap.ui.common.GlassIconButton
+import app.farsnap.ui.common.KeepScreenOn
+import app.farsnap.ui.common.LightSystemBarIcons
+import app.farsnap.ui.common.StatusPill
 
 @Composable
 fun CameraScreen(onBack: () -> Unit, vm: CameraViewModel = viewModel()) {
     val context = LocalContext.current
-    var granted by remember {
-        mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
+    fun granted(p: String) = ContextCompat.checkSelfPermission(context, p) == PackageManager.PERMISSION_GRANTED
+    var cameraGranted by remember { mutableStateOf(granted(Manifest.permission.CAMERA)) }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        cameraGranted = granted(Manifest.permission.CAMERA)
+        vm.start() // Wi-Fi Direct is optional; without it the QR still works on a shared Wi-Fi.
     }
-    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted = it }
-    LaunchedEffect(Unit) { if (!granted) launcher.launch(Manifest.permission.CAMERA) }
-
-    // Camera phone usually sits on a tripod: never let the screen sleep.
-    val view = LocalView.current
-    DisposableEffect(view) {
-        view.keepScreenOn = true
-        onDispose { view.keepScreenOn = false }
+    LaunchedEffect(Unit) {
+        val needed = listOf(Manifest.permission.CAMERA, WifiDirectHost.permission).filterNot(::granted)
+        if (needed.isEmpty()) vm.start() else launcher.launch(needed.toTypedArray())
     }
+    LightSystemBarIcons()
+    KeepScreenOn()
 
-    Box(Modifier.fillMaxSize().background(Color.Black)) {
-        if (granted) CameraPreview(vm) else PermissionMissing { launcher.launch(Manifest.permission.CAMERA) }
+    val pairing by vm.pairing.collectAsStateWithLifecycle()
+    val camera by vm.camera.collectAsStateWithLifecycle()
+    var sheetHidden by rememberSaveable { mutableStateOf(false) }
 
-        FilledTonalIconButton(onClick = onBack, modifier = Modifier.statusBarsPadding().padding(8.dp)) {
-            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+    Box(Modifier.fillMaxSize()) {
+        CameraUi(
+            state = camera,
+            onSet = vm::apply,
+            onFocus = vm::focus,
+            onShutter = { vm.shutter() },
+            onBack = onBack,
+            status = {
+                val peer = pairing.peerName
+                when {
+                    peer != null -> StatusPill("Connected to $peer", live = true)
+                    sheetHidden -> GlassIconButton(Icons.Rounded.QrCode2, "Show QR code", { sheetHidden = false })
+                }
+            },
+            bottomStart = {
+                pairing.lastPhoto?.let { uri ->
+                    GlassIconButton(Icons.Rounded.PhotoLibrary, "Open last photo", {
+                        context.startActivity(
+                            Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),
+                        )
+                    }, Modifier.size(56.dp))
+                }
+            },
+        ) {
+            if (cameraGranted) {
+                CameraPreview(vm)
+            } else {
+                PermissionMissing { launcher.launch(arrayOf(Manifest.permission.CAMERA)) }
+            }
         }
-        StatusCard(vm, Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 64.dp))
-        if (granted) {
-            ShutterButton(
-                onClick = { vm.takePhoto() },
-                modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 32.dp),
-            )
+
+        AnimatedVisibility(
+            visible = pairing.peerName == null && !sheetHidden,
+            enter = slideInVertically { it } + fadeIn(),
+            exit = slideOutVertically { it } + fadeOut(),
+            modifier = Modifier.align(Alignment.BottomCenter),
+        ) {
+            CameraTheme { PairingSheet(pairing, onHide = { sheetHidden = true }) }
         }
     }
 }
 
 @Composable
 private fun CameraPreview(vm: CameraViewModel) {
-    val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    val analysisExecutor = remember { Executors.newSingleThreadExecutor() }
-    val controller = remember {
-        LifecycleCameraController(context).apply {
-            setEnabledUseCases(CameraController.IMAGE_CAPTURE or CameraController.IMAGE_ANALYSIS)
-            imageAnalysisBackpressureStrategy = ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST
-            imageAnalysisOutputImageFormat = ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888
-            imageAnalysisResolutionSelector = ResolutionSelector.Builder()
-                .setResolutionStrategy(
-                    ResolutionStrategy(Size(640, 480), ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER),
-                )
-                .build()
-            setImageAnalysisAnalyzer(analysisExecutor, vm::onPreviewFrame)
-        }
-    }
     DisposableEffect(lifecycleOwner) {
-        controller.bindToLifecycle(lifecycleOwner)
-        vm.controller = controller
-        onDispose {
-            vm.controller = null
-            controller.unbind()
-            analysisExecutor.shutdown()
-        }
+        vm.controller.bindToLifecycle(lifecycleOwner)
+        onDispose { vm.controller.unbind() }
     }
     AndroidView(
-        factory = { PreviewView(it).apply { this.controller = controller } },
+        factory = {
+            PreviewView(it).apply {
+                // The box around us already has the photo's aspect ratio; FIT never crops the shot.
+                scaleType = PreviewView.ScaleType.FIT_CENTER
+                controller = vm.controller
+            }
+        },
         modifier = Modifier.fillMaxSize(),
     )
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun StatusCard(vm: CameraViewModel, modifier: Modifier) {
-    val state by vm.state.collectAsStateWithLifecycle()
+private fun PairingSheet(state: PairingUiState, onHide: () -> Unit) {
     Surface(
-        modifier = modifier,
-        shape = MaterialTheme.shapes.large,
-        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.9f),
-        contentColor = MaterialTheme.colorScheme.onSurface,
+        shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier.fillMaxWidth(),
     ) {
-        Column(Modifier.padding(horizontal = 20.dp, vertical = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            val peer = state.peerName
-            if (peer != null) {
-                Text("Connected to $peer", style = MaterialTheme.typography.titleMedium)
-            } else {
-                Text("Waiting for remote", style = MaterialTheme.typography.titleMedium)
-                Text(
-                    state.code.chunked(3).joinToString(" "),
-                    style = MaterialTheme.typography.headlineMedium,
-                    fontFamily = FontFamily.Monospace,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-                // Only useful when both phones share a Wi-Fi network; over USB the remote uses 10.0.2.2 / 127.0.0.1.
-                state.addresses.forEach {
-                    Text("Same Wi-Fi: $it:${state.port}", style = MaterialTheme.typography.bodySmall)
+        Column(
+            Modifier.navigationBarsPadding().padding(start = 24.dp, end = 24.dp, bottom = 24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            IconButton(onClick = onHide) {
+                Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "Hide QR code")
+            }
+            Text("Scan to connect", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold)
+            Text(
+                "On the other phone, open Farsnap and tap Be the remote.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.padding(top = 4.dp, bottom = 20.dp),
+            )
+            Box(
+                Modifier
+                    .size(248.dp)
+                    .background(Color.White, RoundedCornerShape(28.dp))
+                    .padding(16.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                AnimatedContent(state.qr, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "qr") { qr ->
+                    if (qr != null) {
+                        Image(qr, contentDescription = "Pairing QR code", filterQuality = FilterQuality.None, modifier = Modifier.fillMaxSize())
+                    } else {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { LoadingIndicator() }
+                    }
                 }
             }
-            if (state.shots > 0) {
-                Text("${state.shots} saved", style = MaterialTheme.typography.bodySmall)
-            }
+            Spacer(Modifier.height(20.dp))
+            NetworkRow(state)
         }
+    }
+}
+
+@Composable
+private fun NetworkRow(state: PairingUiState) {
+    val (icon, text) = when {
+        state.qr == null -> Icons.Rounded.WifiTethering to "Starting direct Wi-Fi…"
+        state.directNetwork != null -> Icons.Rounded.WifiTethering to "Direct Wi-Fi on · no router needed"
+        else -> Icons.Rounded.WifiTetheringOff to "Direct Wi-Fi unavailable. Turn on Wi-Fi, or put both phones on the same Wi-Fi."
+    }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+        Spacer(Modifier.width(8.dp))
+        Text(text, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 
@@ -151,10 +213,15 @@ private fun StatusCard(vm: CameraViewModel, modifier: Modifier) {
 private fun PermissionMissing(onRequest: () -> Unit) {
     Column(
         Modifier.fillMaxSize().padding(32.dp),
-        verticalArrangement = Arrangement.Center,
+        verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text("Farsnap needs the camera to act as the camera phone.", color = Color.White)
+        Text(
+            "Farsnap needs the camera to be the camera phone.",
+            color = Color.White,
+            style = MaterialTheme.typography.titleMedium,
+            textAlign = TextAlign.Center,
+        )
         Button(onClick = onRequest, modifier = Modifier.padding(top = 16.dp)) { Text("Allow camera") }
     }
 }

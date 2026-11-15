@@ -40,6 +40,29 @@ data class PreviewAck(val seq: Int) : Control
 data class CapturePhoto(val id: Int, val timer: Int = 0, val burst: Int = 1) : Control
 
 @Serializable
+@SerialName("state")
+data class StateMessage(val camera: CameraState) : Control
+
+/** Partial update: only the fields present change. */
+@Serializable
+@SerialName("set")
+data class SetSettings(
+    val lens: String? = null,
+    val zoom: Float? = null,
+    val exposure: Int? = null,
+    val flash: String? = null,
+    val timer: Int? = null,
+    val ratio: String? = null,
+    val grid: String? = null,
+    val sound: Boolean? = null,
+) : Control
+
+/** Tap to focus at (x, y), 0..1 of the upright frame. */
+@Serializable
+@SerialName("focus")
+data class Focus(val x: Float, val y: Float) : Control
+
+@Serializable
 @SerialName("capture.done")
 data class CaptureDone(val id: Int, val name: String) : Control
 
@@ -56,6 +79,7 @@ object RejectReason {
 val LinkJson = Json {
     classDiscriminator = "t"
     ignoreUnknownKeys = true
+    encodeDefaults = true
     explicitNulls = false
 }
 

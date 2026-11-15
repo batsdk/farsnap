@@ -19,23 +19,27 @@ Two paths, tried in this order:
 
 1. **Same Wi-Fi** — Camera advertises Bonjour/NSD service `_farsnap._tcp` (TXT: `v=1`, `name=<device name>`, `id=<uuid>`). Remote browses and lists cameras.
 2. **No router (QR pairing)** — one phone creates a hotspot, other joins via QR:
-   - Android host: `WifiManager.startLocalOnlyHotspot()` (auto SSID/passphrase).
+   - Android host: Wi-Fi Direct group (`WifiP2pManager.createGroup`), owner at `192.168.49.1`. Remotes join it as a plain WPA2 network.
    - iOS cannot create a hotspot programmatically. If iOS is involved, the **Android side always hosts**, whatever its role. iOS ↔ iOS falls back to Personal Hotspot (manual) or same Wi-Fi.
    - Joining: Android `WifiNetworkSpecifier` (API 29+) / `WifiManager` legacy; iOS `NEHotspotConfiguration`.
 
 ## 3. QR / pairing URI
 
 The device showing the QR is the hotspot host (path 2) or the Camera (path 1).
+The QR payload is a `farsnap://pair` link, so a system camera app can open Farsnap directly.
+Remote: if `ssid` is present, join it (Android `WifiNetworkSpecifier`, iOS `NEHotspotConfiguration`), bind sockets to that network, then try each `host`. If the join fails, still try the hosts on the current network.
 
 ```
-farsnap://pair?v=1&role=camera&host=192.168.49.1&port=47820&code=482913&ssid=AndroidShare_1234&pass=abcd1234&sec=wpa2
+farsnap://pair?v=1&role=camera&host=192.168.49.1,192.168.8.103&port=47820&code=482913&ssid=DIRECT-fs-Farsnap-8751&pass=dwuvr4n2d5bh&sec=wpa2&name=SM-F731B
 ```
 
 | Param | Required | Meaning |
 |-------|----------|---------|
 | `v` | yes | Protocol major version |
 | `role` | yes | Role of the device showing the QR |
-| `host`, `port` | when showing device is Camera | TCP endpoint |
+| `host` | when showing device is Camera | Comma-separated addresses to try in order (Wi-Fi Direct owner first, then LAN) |
+| `port` | when showing device is Camera | TCP port |
+| `name` | no | Camera's device name, for "Joining …" UI |
 | `code` | yes | 6-digit one-time pairing code |
 | `ssid`, `pass`, `sec` | path 2 only | Hotspot credentials (`sec`: `wpa2` / `wpa3`) |
 
@@ -61,6 +65,8 @@ All integers big-endian.
 | `0x05` | PONG | empty |
 
 Max frame payload: 4 MiB. Larger media is split into MEDIA_CHUNKs.
+
+Preview frames, the saved photo and the camera phone's own viewfinder all share one aspect ratio (`ratio`), cropped to the same viewport, so every screen frames the shot identically.
 
 Preview v1 = JPEG frames (simple, decodes everywhere). Remote acks frames (`preview.ack`) and Camera
 keeps at most 2 unacked frames in flight → natural back-pressure on slow links. v2 may add H.264.
@@ -89,15 +95,14 @@ Previously paired devices (stored `id`) skip the code on the same network.
 | `preview.ack` | `seq` |
 | `capture.photo` | `id`, `timer` (s, 0–10), `burst` (count, default 1) |
 | `video.start` / `video.stop` | `id` |
-| `set` | any of: `lens`, `zoom`, `exposure`, `flash`, `night`, `silent`, `res`, `fps`, `grid`, `mirror` |
-| `focus` | `x`, `y` (normalized 0..1 of preview), `lock` (bool) |
+| `set` | any of: `lens` (`back`/`front`), `zoom` (ratio), `exposure` (EV index), `flash` (`off`/`auto`/`on`), `timer` (0/3/10), `ratio` (`4:3`/`16:9`), `grid` (`off`/`3x3`/`4x4`), `sound` (bool). Absent = unchanged |
+| `focus` | `x`, `y` — 0..1 of the upright frame |
 | `save` | `onCamera` (bool), `onRemote` (bool) |
 
 ### Camera → Remote
 | `t` | Fields |
 |-----|--------|
-| `state` | full current settings + `recording`, `battery`, `storageFreeMb` |
-| `countdown` | `remaining` |
+| `state` | `camera`: full settings + capabilities (`zoomMin/Max`, `exposureMin/Max/Step`, `hasFlash`, `hasFront`), `countdown` (s left on self-timer), `focusX/Y` (ring position). Sent on connect and on every change; the remote renders its UI from it |
 | `capture.done` | `id` (0 = local shutter), `name` — photo saved on Camera |
 | `media.begin` | `transferId`, `kind` (`photo`/`video`), `mime`, `size`, `name`, `id` |
 | `media.end` | `transferId`, `sha256` |

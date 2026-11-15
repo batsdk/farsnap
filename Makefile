@@ -9,7 +9,7 @@ SAMSUNG = $(shell for s in $$($(ADB) devices | awk 'NR>1 && $$2=="device" {print
 	[ "$$($(ADB) -s $$s shell getprop ro.product.manufacturer | tr -d '\r')" = samsung ] && echo $$s && break; done)
 EMULATOR = $(shell $(ADB) devices | awk 'NR>1 && $$2=="device" && $$1 ~ /^emulator-/ {print $$1; exit}')
 
-.PHONY: help build samsung emu emulator all link link-rev logs devices clean
+.PHONY: help build samsung emu emulator all link link-rev pair pair-rev logs devices clean
 
 help: ## Show commands
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  make %-10s %s\n", $$1, $$2}'
@@ -42,6 +42,20 @@ link: ## Samsung = camera, emulator = remote (connect to 10.0.2.2:47820)
 
 link-rev: ## Emulator = camera, Samsung = remote (connect to 127.0.0.1:47820)
 	@scripts/dev.sh link-rev
+
+# The emulator can't scan a QR or join Wi-Fi Direct, so hand it the camera's QR link with the
+# address swapped for the USB route and the Wi-Fi Direct credentials removed.
+pair: ## Samsung = camera: send its QR link to the emulator remote (after make all)
+	@uri=$$($(ADB) -s $(SAMSUNG) logcat -d -s FarsnapCamera:I | grep -o 'farsnap://pair[^ ]*' | tail -1); \
+	[ -n "$$uri" ] || { echo "Open 'Be the camera' on the Samsung first."; exit 1; }; \
+	dev=$$(echo "$$uri" | sed -E 's/host=[^&]*/host=10.0.2.2/; s/&(ssid|pass|sec)=[^&]*//g'); \
+	$(ADB) -s $(EMULATOR) shell am start -a android.intent.action.VIEW -d "'$$dev'" >/dev/null && echo "Emulator remote connecting to the Samsung"
+
+pair-rev: ## Emulator = camera: send its QR link to the Samsung remote (after make link-rev)
+	@uri=$$($(ADB) -s $(EMULATOR) logcat -d -s FarsnapCamera:I | grep -o 'farsnap://pair[^ ]*' | tail -1); \
+	[ -n "$$uri" ] || { echo "Open 'Be the camera' on the emulator first."; exit 1; }; \
+	dev=$$(echo "$$uri" | sed -E 's/host=[^&]*/host=127.0.0.1/; s/&(ssid|pass|sec)=[^&]*//g'); \
+	$(ADB) -s $(SAMSUNG) shell am start -a android.intent.action.VIEW -d "'$$dev'" >/dev/null && echo "Samsung remote connecting to the emulator"
 
 logs: ## Logcat from the Samsung
 	@scripts/dev.sh logs $(SAMSUNG)

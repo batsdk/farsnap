@@ -2,7 +2,9 @@ package app.farsnap.ui.theme
 
 import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+import androidx.compose.material3.MaterialExpressiveTheme
+import androidx.compose.material3.MotionScheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
@@ -23,7 +25,8 @@ private val DarkColors = darkColorScheme(
     tertiary = Color(0xFFE8B9D5),
 )
 
-/** Material You: follows the wallpaper palette on Android 12+, brand colors below that. */
+/** Material 3 Expressive: wallpaper colors on Android 12+, springy expressive motion everywhere. */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 fun FarsnapTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
@@ -37,5 +40,9 @@ fun FarsnapTheme(
         darkTheme -> DarkColors
         else -> LightColors
     }
-    MaterialTheme(colorScheme = colorScheme, content = content)
+    MaterialExpressiveTheme(
+        colorScheme = colorScheme,
+        motionScheme = MotionScheme.expressive(),
+        content = content,
+    )
 }

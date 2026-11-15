@@ -19,6 +19,7 @@ import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import javax.net.SocketFactory
 
 sealed interface Incoming {
     data class Message(val control: Control) : Incoming
@@ -61,7 +62,7 @@ class LinkConnection(private val socket: Socket) : Closeable {
 data class Identity(val name: String, val id: String)
 
 private const val HANDSHAKE_TIMEOUT_MS = 10_000L
-private const val CONNECT_TIMEOUT_MS = 5_000
+private const val CONNECT_TIMEOUT_MS = 3_000
 
 class LinkRejected(val reason: String) : IOException("Rejected: $reason")
 
@@ -95,10 +96,16 @@ suspend fun acceptRemote(server: ServerSocket, code: String, me: Identity): Pair
     }
 }
 
-/** Remote side: connects to a camera and completes the handshake. */
-suspend fun connectToCamera(host: String, port: Int, code: String, me: Identity): Pair<LinkConnection, Welcome> {
+/** Remote side: connects to one camera address and completes the handshake. */
+suspend fun connectToCamera(
+    host: String,
+    port: Int,
+    code: String,
+    me: Identity,
+    socketFactory: SocketFactory = SocketFactory.getDefault(),
+): Pair<LinkConnection, Welcome> {
     val socket = withContext(Dispatchers.IO) {
-        Socket().apply { connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS) }
+        socketFactory.createSocket().apply { connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS) }
     }
     val conn = LinkConnection(socket)
     try {
@@ -112,4 +119,23 @@ suspend fun connectToCamera(host: String, port: Int, code: String, me: Identity)
         conn.close()
         throw e
     }
+}
+
+/** Tries each address from the QR code in order; a rejection stops the search. */
+suspend fun connectToCamera(
+    info: PairingInfo,
+    me: Identity,
+    socketFactory: SocketFactory = SocketFactory.getDefault(),
+): Pair<LinkConnection, Welcome> {
+    var lastError: IOException = IOException("No address to try")
+    for (host in info.hosts) {
+        try {
+            return connectToCamera(host, info.port, info.code, me, socketFactory)
+        } catch (e: LinkRejected) {
+            throw e
+        } catch (e: IOException) {
+            lastError = e
+        }
+    }
+    throw lastError
 }

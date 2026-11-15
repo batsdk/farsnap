@@ -9,18 +9,25 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import app.farsnap.link.CameraState
 import app.farsnap.link.CaptureDone
 import app.farsnap.link.CapturePhoto
 import app.farsnap.link.Control
 import app.farsnap.link.Device
 import app.farsnap.link.ErrorMessage
+import app.farsnap.link.Focus
 import app.farsnap.link.Incoming
 import app.farsnap.link.LinkConnection
 import app.farsnap.link.LinkRejected
+import app.farsnap.link.PairingInfo
 import app.farsnap.link.PreviewAck
 import app.farsnap.link.PreviewFrame
 import app.farsnap.link.RejectReason
+import app.farsnap.link.SetSettings
+import app.farsnap.link.StateMessage
+import app.farsnap.link.WifiJoin
 import app.farsnap.link.connectToCamera
+import app.farsnap.link.joinWifi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
@@ -28,22 +35,25 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.util.concurrent.atomic.AtomicInteger
+import javax.net.SocketFactory
 
 private const val TAG = "FarsnapRemote"
 
-sealed interface LinkStatus {
-    data class Disconnected(val error: String? = null) : LinkStatus
-    data object Connecting : LinkStatus
-    data class Connected(val peerName: String) : LinkStatus
+sealed interface RemoteStatus {
+    data object Scanning : RemoteStatus
+    data class Connecting(val step: String) : RemoteStatus
+    data class Failed(val message: String) : RemoteStatus
+    data class Connected(val peerName: String) : RemoteStatus
 }
 
 class RemoteViewModel(app: Application) : AndroidViewModel(app) {
-    private val _status = MutableStateFlow<LinkStatus>(LinkStatus.Disconnected())
-    val status: StateFlow<LinkStatus> = _status.asStateFlow()
+    private val _status = MutableStateFlow<RemoteStatus>(RemoteStatus.Scanning)
+    val status: StateFlow<RemoteStatus> = _status.asStateFlow()
 
     private val _preview = MutableStateFlow<ImageBitmap?>(null)
     val preview: StateFlow<ImageBitmap?> = _preview.asStateFlow()
@@ -52,42 +62,79 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     /** One-off messages for a snackbar. */
     val events = _events.receiveAsFlow()
 
+    private val _camera = MutableStateFlow(CameraState())
+    /** Mirror of the camera phone's settings; drives the same camera UI as on the camera phone. */
+    val camera: StateFlow<CameraState> = _camera.asStateFlow()
+
+    private val _captures = MutableStateFlow(0)
+    /** Increments on every confirmed capture; drives the shutter flash. */
+    val captures: StateFlow<Int> = _captures.asStateFlow()
+
     private var connection: LinkConnection? = null
     private var session: Job? = null
     private val requestIds = AtomicInteger(0)
 
-    fun connect(host: String, port: Int, code: String) {
+    /** Accepts a scanned QR / opened link. Returns false if it isn't a Farsnap code. */
+    fun onScanned(text: String): Boolean {
+        val info = PairingInfo.parse(text) ?: return false
+        connect(info)
+        return true
+    }
+
+    private fun connect(info: PairingInfo) {
         if (session?.isActive == true) return
-        _status.value = LinkStatus.Connecting
         session = viewModelScope.launch {
+            var wifi: WifiJoin? = null
             try {
-                val (conn, welcome) = connectToCamera(host, port, code, Device.identity(getApplication()))
+                if (info.ssid != null && info.passphrase != null) {
+                    _status.value = RemoteStatus.Connecting("Joining ${info.name ?: "camera"}…")
+                    wifi = joinWifi(getApplication(), info.ssid, info.passphrase)
+                    // Declined or out of range: still try the addresses on the current network.
+                    if (wifi == null) Log.i(TAG, "Wi-Fi Direct join failed, trying current network")
+                }
+                _status.value = RemoteStatus.Connecting("Connecting…")
+                val factory = wifi?.socketFactory ?: SocketFactory.getDefault()
+                val (conn, welcome) = connectToCamera(info, Device.identity(getApplication()), factory)
                 connection = conn
-                _status.value = LinkStatus.Connected(welcome.name)
+                _status.value = RemoteStatus.Connected(welcome.name)
                 conn.incoming().collect { onIncoming(conn, it) }
             } catch (e: LinkRejected) {
-                _status.value = LinkStatus.Disconnected(
-                    if (e.reason == RejectReason.BAD_CODE) "Wrong code" else "Camera refused: ${e.reason}",
+                if (isActive) _status.value = RemoteStatus.Failed(
+                    if (e.reason == RejectReason.BAD_CODE) "That QR code has expired. Scan the one on screen now."
+                    else "The camera refused to connect (${e.reason}).",
                 )
             } catch (e: IOException) {
                 Log.i(TAG, "Link closed", e)
-                val wasConnected = _status.value is LinkStatus.Connected
-                _status.value = LinkStatus.Disconnected(if (wasConnected) "Connection lost" else "Can't reach camera")
+                val wasConnected = _status.value is RemoteStatus.Connected
+                // A cancelled session means the user left on purpose; keep their chosen state.
+                if (isActive) _status.value = RemoteStatus.Failed(
+                    if (wasConnected) "Connection to the camera was lost."
+                    else "Couldn't reach the camera. Keep both phones close and try again.",
+                )
             } finally {
                 connection?.close()
                 connection = null
+                wifi?.release()
                 _preview.value = null
             }
         }
     }
 
+    fun scanAgain() {
+        disconnect()
+        _status.value = RemoteStatus.Scanning
+    }
+
     fun disconnect() {
+        session?.cancel() // First, so the socket error below is ignored.
         connection?.close()
-        session?.cancel()
-        _status.value = LinkStatus.Disconnected()
     }
 
     fun shutter() = send(CapturePhoto(requestIds.incrementAndGet()))
+
+    fun set(settings: SetSettings) = send(settings)
+
+    fun focus(x: Float, y: Float) = send(Focus(x, y))
 
     private suspend fun onIncoming(conn: LinkConnection, incoming: Incoming) {
         when (incoming) {
@@ -97,7 +144,11 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
                 if (image != null) _preview.value = image
             }
             is Incoming.Message -> when (val msg = incoming.control) {
-                is CaptureDone -> _events.send("Photo saved on camera")
+                is CaptureDone -> {
+                    _captures.value++
+                    _events.send("Saved on the camera phone")
+                }
+                is StateMessage -> _camera.value = msg.camera
                 is ErrorMessage -> _events.send("Camera error: ${msg.message.ifEmpty { msg.code }}")
                 else -> Unit
             }

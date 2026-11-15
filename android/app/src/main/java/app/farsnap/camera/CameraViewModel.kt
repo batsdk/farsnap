@@ -3,28 +3,57 @@ package app.farsnap.camera
 import android.app.Application
 import android.content.ContentValues
 import android.graphics.Bitmap
+import android.hardware.display.DisplayManager
+import android.media.MediaActionSound
+import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
 import android.util.Log
+import android.util.Size
+import android.view.Display
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.DisplayOrientedMeteringPointFactory
+import androidx.camera.core.FocusMeteringAction
+import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.ImageProxy
+import androidx.camera.core.ZoomState
+import androidx.camera.core.resolutionselector.AspectRatioStrategy
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
+import androidx.camera.view.CameraController
 import androidx.camera.view.LifecycleCameraController
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.Observer
 import androidx.lifecycle.viewModelScope
+import app.farsnap.link.CameraState
 import app.farsnap.link.CaptureDone
 import app.farsnap.link.CapturePhoto
+import app.farsnap.link.Control
 import app.farsnap.link.DEFAULT_PORT
 import app.farsnap.link.Device
 import app.farsnap.link.ErrorMessage
+import app.farsnap.link.Flash
+import app.farsnap.link.Focus
 import app.farsnap.link.FrameType
 import app.farsnap.link.Incoming
+import app.farsnap.link.Lens
 import app.farsnap.link.LinkConnection
+import app.farsnap.link.PairingInfo
 import app.farsnap.link.PreviewAck
 import app.farsnap.link.PreviewFrame
+import app.farsnap.link.Ratio
+import app.farsnap.link.SetSettings
+import app.farsnap.link.StateMessage
+import app.farsnap.link.WifiDirectHost
 import app.farsnap.link.acceptRemote
+import app.farsnap.link.qrCode
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -37,89 +66,320 @@ import java.net.ServerSocket
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 private const val TAG = "FarsnapCamera"
 private const val MAX_FRAMES_IN_FLIGHT = 2
 private const val PREVIEW_JPEG_QUALITY = 70
+private const val FOCUS_RING_MS = 4_000L
 
-data class CameraUiState(
-    val code: String,
-    val port: Int = DEFAULT_PORT,
-    val addresses: List<String> = emptyList(),
+data class PairingUiState(
+    val qr: ImageBitmap? = null,
+    /** Wi-Fi Direct network name, or null when only same-Wi-Fi pairing is possible. */
+    val directNetwork: String? = null,
     val peerName: String? = null,
     val shots: Int = 0,
+    val lastPhoto: Uri? = null,
 )
 
 class CameraViewModel(app: Application) : AndroidViewModel(app) {
-    private val _state = MutableStateFlow(CameraUiState(code = (100000..999999).random().toString()))
-    val state: StateFlow<CameraUiState> = _state.asStateFlow()
+    private val _pairing = MutableStateFlow(PairingUiState())
+    val pairing: StateFlow<PairingUiState> = _pairing.asStateFlow()
 
-    /** Set by the screen once CameraX is bound. */
-    var controller: LifecycleCameraController? = null
+    private val _camera = MutableStateFlow(CameraState())
+    /** Mirrored to the remote on every change. */
+    val camera: StateFlow<CameraState> = _camera.asStateFlow()
 
+    private val analysisExecutor = Executors.newSingleThreadExecutor()
+
+    /** Owned here so settings survive recomposition; the screen only binds it to its lifecycle. */
+    val controller = LifecycleCameraController(app).apply {
+        isTapToFocusEnabled = false // Focus and zoom go through focus()/apply() so the remote sees them.
+        isPinchToZoomEnabled = false
+        setEnabledUseCases(CameraController.IMAGE_CAPTURE or CameraController.IMAGE_ANALYSIS)
+        imageCaptureMode = ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY
+        imageAnalysisBackpressureStrategy = ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST
+        imageAnalysisOutputImageFormat = ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888
+        setImageAnalysisAnalyzer(analysisExecutor, ::onPreviewFrame)
+    }
+
+    /** Zoom to restore after the camera restarts (ratio change rebinds it at 1×). */
+    private var restoreZoom: Float? = null
+
+    private val zoomObserver = Observer<ZoomState> { zoom ->
+        restoreZoom?.let { target ->
+            restoreZoom = null
+            controller.setZoomRatio(target.coerceIn(zoom.minZoomRatio, zoom.maxZoomRatio))
+        }
+        _camera.update { it.copy(zoom = zoom.zoomRatio, zoomMin = zoom.minZoomRatio, zoomMax = zoom.maxZoomRatio) }
+        refreshCapabilities() // Zoom state changes whenever a (new) camera is bound.
+    }
+
+    private val code = (100000..999999).random().toString()
+    private val wifiDirect = WifiDirectHost(app)
+    private val shutterSound = MediaActionSound()
+    private var started = false
     private var server: ServerSocket? = null
     @Volatile private var connection: LinkConnection? = null
     private val framesInFlight = AtomicInteger(0)
     private val seq = AtomicInteger(0)
+    private var timerJob: Job? = null
+    private var focusJob: Job? = null
 
     init {
-        viewModelScope.launch(Dispatchers.IO) { serve() }
+        applyRatio(_camera.value.ratio)
+        controller.zoomState.observeForever(zoomObserver)
+        controller.initializationFuture.addListener({ refreshCapabilities() }, ContextCompat.getMainExecutor(app))
+        shutterSound.load(MediaActionSound.SHUTTER_CLICK)
     }
 
-    private suspend fun serve() {
-        val socket = try {
-            ServerSocket().apply {
-                reuseAddress = true
-                bind(InetSocketAddress(DEFAULT_PORT))
+    // region Camera settings (main thread)
+
+    fun apply(set: SetSettings) {
+        val state = _camera.value
+        set.lens?.takeIf { it != state.lens }?.let { lens ->
+            controller.cameraSelector = if (lens == Lens.FRONT) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
+            _camera.update { it.copy(lens = lens, exposure = 0, focusX = null, focusY = null) }
+        }
+        set.zoom?.let { controller.setZoomRatio(it.coerceIn(state.zoomMin, state.zoomMax)) }
+        set.exposure?.let { index ->
+            val clamped = index.coerceIn(state.exposureMin, state.exposureMax)
+            controller.cameraControl?.setExposureCompensationIndex(clamped)
+            _camera.update { it.copy(exposure = clamped) }
+            if (state.focusX != null) scheduleFocusRingHide() // Keep the brightness slider up while dragging.
+        }
+        set.flash?.let { flash ->
+            controller.imageCaptureFlashMode = when (flash) {
+                Flash.ON -> ImageCapture.FLASH_MODE_ON
+                Flash.AUTO -> ImageCapture.FLASH_MODE_AUTO
+                else -> ImageCapture.FLASH_MODE_OFF
             }
-        } catch (e: IOException) {
-            Log.e(TAG, "Cannot listen on $DEFAULT_PORT", e)
+            _camera.update { it.copy(flash = flash) }
+        }
+        set.timer?.let { timer -> _camera.update { it.copy(timer = timer) } }
+        set.ratio?.takeIf { it != state.ratio }?.let { ratio ->
+            restoreZoom = state.zoom
+            applyRatio(ratio)
+            _camera.update { it.copy(ratio = ratio, focusX = null, focusY = null) }
+        }
+        set.grid?.let { grid -> _camera.update { it.copy(grid = grid) } }
+        set.sound?.let { sound -> _camera.update { it.copy(sound = sound) } }
+    }
+
+    /** Tap to focus; [x], [y] are 0..1 of the upright frame (same on both phones). */
+    fun focus(x: Float, y: Float) {
+        val info = controller.cameraInfo ?: return
+        val display = getApplication<Application>().getSystemService(DisplayManager::class.java)
+            .getDisplay(Display.DEFAULT_DISPLAY)
+        val point = DisplayOrientedMeteringPointFactory(display, info, 1f, 1f).createPoint(x, y)
+        controller.cameraControl?.startFocusAndMetering(
+            FocusMeteringAction.Builder(point).setAutoCancelDuration(5, TimeUnit.SECONDS).build(),
+        )
+        _camera.update { it.copy(focusX = x, focusY = y) }
+        scheduleFocusRingHide()
+    }
+
+    private fun scheduleFocusRingHide() {
+        focusJob?.cancel()
+        focusJob = viewModelScope.launch {
+            delay(FOCUS_RING_MS)
+            _camera.update { it.copy(focusX = null, focusY = null) }
+        }
+    }
+
+    /** Preview, photo and remote stream all use the same aspect ratio, so every screen shows the shot. */
+    private fun applyRatio(ratio: String) {
+        val aspect = if (ratio == Ratio.R16_9) AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY
+        else AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY
+        val streamSize = if (ratio == Ratio.R16_9) Size(854, 480) else Size(640, 480)
+        controller.previewResolutionSelector = ResolutionSelector.Builder().setAspectRatioStrategy(aspect).build()
+        controller.imageCaptureResolutionSelector = ResolutionSelector.Builder()
+            .setAspectRatioStrategy(aspect)
+            .setResolutionStrategy(ResolutionStrategy.HIGHEST_AVAILABLE_STRATEGY)
+            .build()
+        controller.imageAnalysisResolutionSelector = ResolutionSelector.Builder()
+            .setAspectRatioStrategy(aspect)
+            .setResolutionStrategy(ResolutionStrategy(streamSize, ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER))
+            .build()
+    }
+
+    private fun refreshCapabilities() {
+        val info = controller.cameraInfo ?: return
+        val exposure = info.exposureState
+        val hasFront = runCatching { controller.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA) }.getOrDefault(false)
+        _camera.update {
+            it.copy(
+                hasFront = hasFront,
+                hasFlash = info.hasFlashUnit(),
+                exposure = exposure.exposureCompensationIndex,
+                exposureMin = exposure.exposureCompensationRange.lower,
+                exposureMax = exposure.exposureCompensationRange.upper,
+                exposureStep = exposure.exposureCompensationStep.toFloat(),
+            )
+        }
+    }
+
+    // endregion
+
+    // region Capture (main thread)
+
+    /** Shutter from either phone. Pressing during a countdown cancels it, like the Pixel camera. */
+    fun shutter(requestId: Int = 0) {
+        if (timerJob?.isActive == true) {
+            timerJob?.cancel()
+            _camera.update { it.copy(countdown = 0) }
             return
         }
-        server = socket
-        Log.i(TAG, "Listening on $DEFAULT_PORT, code ${_state.value.code}")
-        _state.update { it.copy(addresses = Device.localAddresses()) }
+        val seconds = _camera.value.timer
+        if (seconds == 0) {
+            takePhoto(requestId)
+            return
+        }
+        timerJob = viewModelScope.launch {
+            for (left in seconds downTo 1) {
+                _camera.update { it.copy(countdown = left) }
+                delay(1_000)
+            }
+            _camera.update { it.copy(countdown = 0) }
+            takePhoto(requestId)
+        }
+    }
+
+    private fun takePhoto(requestId: Int) {
+        val context = getApplication<Application>()
+        val name = "Farsnap_" + SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date())
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+            put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/Farsnap")
+            }
+        }
+        val output = ImageCapture.OutputFileOptions.Builder(
+            context.contentResolver,
+            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+            values,
+        ).build()
+        controller.takePicture(
+            output,
+            ContextCompat.getMainExecutor(context),
+            object : ImageCapture.OnImageSavedCallback {
+                override fun onCaptureStarted() {
+                    if (_camera.value.sound || mustPlayShutterSound()) shutterSound.play(MediaActionSound.SHUTTER_CLICK)
+                }
+
+                override fun onImageSaved(result: ImageCapture.OutputFileResults) {
+                    _pairing.update { it.copy(shots = it.shots + 1, lastPhoto = result.savedUri) }
+                    reply(CaptureDone(requestId, name))
+                }
+
+                override fun onError(e: ImageCaptureException) {
+                    Log.e(TAG, "Capture failed", e)
+                    reply(ErrorMessage(requestId, "capture_failed", e.message.orEmpty()))
+                }
+            },
+        )
+    }
+
+    /** Some countries (e.g. Japan, Korea) require the shutter sound; silent mode is ignored there. */
+    private fun mustPlayShutterSound(): Boolean =
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && MediaActionSound.mustPlayShutterSound()
+
+    // endregion
+
+    // region Link
+
+    /** Called once permissions are settled; Wi-Fi Direct is used only if its permission was granted. */
+    fun start() {
+        if (started) return
+        started = true
+        viewModelScope.launch(Dispatchers.IO) {
+            val socket = try {
+                ServerSocket().apply {
+                    reuseAddress = true
+                    bind(InetSocketAddress(DEFAULT_PORT))
+                }
+            } catch (e: IOException) {
+                Log.e(TAG, "Cannot listen on $DEFAULT_PORT", e)
+                return@launch
+            }
+            server = socket
+            val group = wifiDirect.start()
+            val hosts = (listOfNotNull(group?.ownerAddress) + Device.localAddresses()).distinct()
+            val pairing = PairingInfo(hosts, DEFAULT_PORT, code, group?.ssid, group?.passphrase, Build.MODEL)
+            val uri = pairing.toUri()
+            Log.i(TAG, "Pairing URI: $uri") // Read by `make pair` for emulator testing.
+            _pairing.update { it.copy(qr = qrCode(uri), directNetwork = group?.ssid) }
+            serve(socket)
+        }
+    }
+
+    private suspend fun serve(socket: ServerSocket) {
         val me = Device.identity(getApplication())
         while (!socket.isClosed) {
             val (conn, hello) = try {
-                acceptRemote(socket, _state.value.code, me)
+                acceptRemote(socket, code, me)
             } catch (e: IOException) {
                 break
             }
             connection = conn
             framesInFlight.set(0)
-            _state.update { it.copy(peerName = hello.name) }
+            _pairing.update { it.copy(peerName = hello.name) }
+            val sync = viewModelScope.launch {
+                _camera.collect { state ->
+                    try {
+                        conn.send(StateMessage(state))
+                    } catch (_: IOException) {
+                    }
+                }
+            }
             try {
-                conn.incoming().collect { onIncoming(conn, it) }
+                conn.incoming().collect { onIncoming(it) }
             } catch (e: IOException) {
                 Log.i(TAG, "Remote disconnected", e)
             } finally {
+                sync.cancel()
                 conn.close()
                 connection = null
-                _state.update { it.copy(peerName = null) }
+                _pairing.update { it.copy(peerName = null) }
             }
         }
     }
 
-    private fun onIncoming(conn: LinkConnection, incoming: Incoming) {
+    private fun onIncoming(incoming: Incoming) {
         val msg = (incoming as? Incoming.Message)?.control ?: return
-        when (msg) {
-            is PreviewAck -> framesInFlight.updateAndGet { (it - 1).coerceAtLeast(0) }
-            is CapturePhoto -> viewModelScope.launch(Dispatchers.Main) { takePhoto(msg.id) }
-            else -> Unit
+        if (msg is PreviewAck) {
+            framesInFlight.updateAndGet { (it - 1).coerceAtLeast(0) }
+            return
+        }
+        viewModelScope.launch(Dispatchers.Main) {
+            when (msg) {
+                is CapturePhoto -> shutter(msg.id)
+                is SetSettings -> apply(msg)
+                is Focus -> focus(msg.x, msg.y)
+                else -> Unit
+            }
         }
     }
 
     /** ImageAnalysis callback (background thread). Drops frames while the remote is behind. */
-    fun onPreviewFrame(image: ImageProxy) {
+    private fun onPreviewFrame(image: ImageProxy) {
         val conn = connection
         if (conn == null || framesInFlight.get() >= MAX_FRAMES_IN_FLIGHT) {
             image.close()
             return
         }
         val rotation = image.imageInfo.rotationDegrees
-        val bitmap = image.use { it.toBitmap() }
+        val crop = image.cropRect
+        val full = image.use { it.toBitmap() }
+        // Match the viewport the camera phone shows, so both screens frame the shot identically.
+        val bitmap = if (crop.width() in 1 until full.width || crop.height() in 1 until full.height) {
+            Bitmap.createBitmap(full, crop.left, crop.top, crop.width(), crop.height()).also { full.recycle() }
+        } else {
+            full
+        }
         val jpeg = ByteArrayOutputStream().use {
             bitmap.compress(Bitmap.CompressFormat.JPEG, PREVIEW_JPEG_QUALITY, it)
             it.toByteArray()
@@ -136,41 +396,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Must run on the main thread. [requestId] is 0 for local shutter presses. */
-    fun takePhoto(requestId: Int = 0) {
-        val camera = controller ?: return
-        val context = getApplication<Application>()
-        val name = "Farsnap_" + SimpleDateFormat("yyyyMMdd_HHmmss_SSS", Locale.US).format(Date())
-        val values = ContentValues().apply {
-            put(MediaStore.MediaColumns.DISPLAY_NAME, name)
-            put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/Farsnap")
-            }
-        }
-        val output = ImageCapture.OutputFileOptions.Builder(
-            context.contentResolver,
-            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-            values,
-        ).build()
-        camera.takePicture(
-            output,
-            ContextCompat.getMainExecutor(context),
-            object : ImageCapture.OnImageSavedCallback {
-                override fun onImageSaved(result: ImageCapture.OutputFileResults) {
-                    _state.update { it.copy(shots = it.shots + 1) }
-                    reply(CaptureDone(requestId, name))
-                }
-
-                override fun onError(e: ImageCaptureException) {
-                    Log.e(TAG, "Capture failed", e)
-                    reply(ErrorMessage(requestId, "capture_failed", e.message.orEmpty()))
-                }
-            },
-        )
-    }
-
-    private fun reply(msg: app.farsnap.link.Control) {
+    private fun reply(msg: Control) {
         val conn = connection ?: return
         viewModelScope.launch {
             try {
@@ -180,8 +406,15 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    // endregion
+
     override fun onCleared() {
+        controller.zoomState.removeObserver(zoomObserver)
+        controller.clearImageAnalysisAnalyzer()
+        analysisExecutor.shutdown()
+        shutterSound.release()
         connection?.close()
         server?.close()
+        wifiDirect.stop()
     }
 }

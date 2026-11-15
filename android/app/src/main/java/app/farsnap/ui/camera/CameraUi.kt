@@ -1,0 +1,396 @@
+package app.farsnap.ui.camera
+
+import android.os.Build
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Cameraswitch
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.FlashAuto
+import androidx.compose.material.icons.rounded.FlashOff
+import androidx.compose.material.icons.rounded.FlashOn
+import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material.icons.rounded.Timer10
+import androidx.compose.material.icons.rounded.Timer3
+import androidx.compose.material.icons.rounded.TimerOff
+import androidx.compose.material.icons.rounded.WbSunny
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import app.farsnap.link.CameraState
+import app.farsnap.link.Flash
+import app.farsnap.link.Grid
+import app.farsnap.link.Lens
+import app.farsnap.link.Ratio
+import app.farsnap.link.SetSettings
+import app.farsnap.link.TimerOptions
+import app.farsnap.ui.common.GlassColor
+import app.farsnap.ui.common.GlassIconButton
+import app.farsnap.ui.common.ShutterButton
+import kotlinx.coroutines.delay
+import java.util.Locale
+
+/** Camera apps are always dark (Pixel camera, iOS Camera); keep wallpaper colors for accents. */
+@Composable
+fun CameraTheme(content: @Composable () -> Unit) {
+    val scheme = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) dynamicDarkColorScheme(LocalContext.current) else darkColorScheme()
+    MaterialTheme(colorScheme = scheme, typography = MaterialTheme.typography, content = content)
+}
+
+/**
+ * Full camera UI shared by the camera phone and the remote: same controls, same layout, same state.
+ * [viewfinder] fills a box with exactly the photo's aspect ratio, so what you see is what you get.
+ */
+@Composable
+fun CameraUi(
+    state: CameraState,
+    onSet: (SetSettings) -> Unit,
+    onFocus: (x: Float, y: Float) -> Unit,
+    onShutter: () -> Unit,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier,
+    status: @Composable () -> Unit = {},
+    bottomStart: @Composable () -> Unit = {},
+    viewfinder: @Composable () -> Unit,
+) {
+    var settingsOpen by rememberSaveable { mutableStateOf(false) }
+    CameraTheme {
+        Column(modifier.fillMaxSize().background(Color.Black)) {
+            TopBar(state, settingsOpen, onToggleSettings = { settingsOpen = !settingsOpen }, onSet = onSet, onBack = onBack)
+            Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                Viewfinder(state, onSet, onFocus, viewfinder)
+                Box(Modifier.align(Alignment.TopCenter).padding(top = 12.dp)) { status() }
+                // Fully qualified: inside Column > Box the ColumnScope overload would otherwise win.
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = settingsOpen,
+                    enter = expandVertically(expandFrom = Alignment.Top) + fadeIn(),
+                    exit = shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut(),
+                    modifier = Modifier.align(Alignment.TopCenter).padding(horizontal = 12.dp),
+                ) {
+                    SettingsPanel(state, onSet)
+                }
+            }
+            BottomBar(state, onSet, onShutter, bottomStart)
+        }
+    }
+}
+
+@Composable
+private fun TopBar(
+    state: CameraState,
+    settingsOpen: Boolean,
+    onToggleSettings: () -> Unit,
+    onSet: (SetSettings) -> Unit,
+    onBack: () -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        GlassIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "Back", onBack)
+        Spacer(Modifier.weight(1f))
+        // Quick toggles cycle through values; the panel below shows them all at once.
+        if (state.hasFlash) {
+            GlassIconButton(flashIcon(state.flash), "Flash ${state.flash}", { onSet(SetSettings(flash = Flash.all.next(state.flash))) })
+            Spacer(Modifier.width(8.dp))
+        }
+        GlassIconButton(timerIcon(state.timer), "Timer ${state.timer}s", { onSet(SetSettings(timer = TimerOptions.next(state.timer))) })
+        Spacer(Modifier.width(8.dp))
+        GlassIconButton(
+            if (settingsOpen) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+            if (settingsOpen) "Close settings" else "More settings",
+            onToggleSettings,
+        )
+    }
+}
+
+@Composable
+private fun SettingsPanel(state: CameraState, onSet: (SetSettings) -> Unit) {
+    Surface(
+        shape = RoundedCornerShape(28.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            if (state.hasFlash) {
+                SettingRow("Flash", Flash.all, state.flash, { it.replaceFirstChar(Char::uppercase) }) { onSet(SetSettings(flash = it)) }
+            }
+            SettingRow("Timer", TimerOptions, state.timer, { if (it == 0) "Off" else "${it}s" }) { onSet(SetSettings(timer = it)) }
+            SettingRow("Ratio", Ratio.all, state.ratio, { it }) { onSet(SetSettings(ratio = it)) }
+            SettingRow("Grid", Grid.all, state.grid, { if (it == Grid.OFF) "Off" else it.replace("x", "×") }) { onSet(SetSettings(grid = it)) }
+            SettingRow("Shutter sound", listOf(true, false), state.sound, { if (it) "On" else "Off" }) { onSet(SetSettings(sound = it)) }
+        }
+    }
+}
+
+@Composable
+private fun <T> SettingRow(title: String, options: List<T>, selected: T, label: (T) -> String, onSelect: (T) -> Unit) {
+    Column {
+        Text(title, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Spacer(Modifier.height(6.dp))
+        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+            options.forEachIndexed { i, option ->
+                SegmentedButton(
+                    selected = option == selected,
+                    onClick = { onSelect(option) },
+                    shape = SegmentedButtonDefaults.itemShape(i, options.size),
+                    label = { Text(label(option)) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun Viewfinder(
+    state: CameraState,
+    onSet: (SetSettings) -> Unit,
+    onFocus: (Float, Float) -> Unit,
+    content: @Composable () -> Unit,
+) {
+    // Optimistic zoom while pinching, so a laggy link doesn't make the gesture stutter.
+    var pinchZoom by remember { mutableStateOf<Float?>(null) }
+    LaunchedEffect(pinchZoom) {
+        if (pinchZoom != null) {
+            delay(600)
+            pinchZoom = null
+        }
+    }
+    val latest by rememberUpdatedState(state)
+    val zoom = pinchZoom ?: state.zoom
+
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .aspectRatio(state.portraitAspect)
+            .clip(RoundedCornerShape(if (state.ratio == Ratio.R16_9) 0.dp else 20.dp)),
+    ) {
+        content()
+        GridOverlay(state.grid)
+        Box(
+            Modifier
+                .fillMaxSize()
+                .pointerInput(Unit) {
+                    detectTapGestures { onFocus(it.x / size.width, it.y / size.height) }
+                }
+                .pointerInput(Unit) {
+                    detectTransformGestures { _, _, change, _ ->
+                        if (change != 1f) {
+                            val target = ((pinchZoom ?: latest.zoom) * change).coerceIn(latest.zoomMin, latest.zoomMax)
+                            pinchZoom = target
+                            onSet(SetSettings(zoom = target))
+                        }
+                    }
+                },
+        )
+        FocusRing(state.focusX, state.focusY)
+        Countdown(state.countdown, Modifier.align(Alignment.Center))
+        Column(
+            Modifier.align(Alignment.BottomCenter).padding(bottom = 16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            AnimatedVisibility(visible = state.focusX != null && state.exposureMax > state.exposureMin, enter = fadeIn(), exit = fadeOut()) {
+                ExposureSlider(state, onSet)
+            }
+            ZoomPills(state, zoom, onSet)
+        }
+    }
+}
+
+@Composable
+private fun GridOverlay(grid: String) {
+    val lines = when (grid) {
+        Grid.G3 -> 3
+        Grid.G4 -> 4
+        else -> return
+    }
+    Canvas(Modifier.fillMaxSize()) {
+        val color = Color.White.copy(alpha = 0.45f)
+        val stroke = 1.dp.toPx()
+        for (i in 1 until lines) {
+            val x = size.width * i / lines
+            val y = size.height * i / lines
+            drawLine(color, Offset(x, 0f), Offset(x, size.height), stroke)
+            drawLine(color, Offset(0f, y), Offset(size.width, y), stroke)
+        }
+    }
+}
+
+@Composable
+private fun FocusRing(x: Float?, y: Float?) {
+    val scale by animateFloatAsState(if (x != null) 1f else 1.4f, label = "focusScale")
+    if (x == null || y == null) return
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val ring = 64.dp
+        Canvas(
+            Modifier
+                .offset(maxWidth * x - ring / 2, maxHeight * y - ring / 2)
+                .size(ring),
+        ) {
+            drawCircle(Color.White, radius = size.minDimension / 2 * scale - 2.dp.toPx(), style = Stroke(2.dp.toPx()))
+        }
+    }
+}
+
+@Composable
+private fun Countdown(seconds: Int, modifier: Modifier) {
+    AnimatedContent(
+        targetState = seconds,
+        transitionSpec = { (scaleIn(initialScale = 1.6f) + fadeIn()) togetherWith (scaleOut(targetScale = 0.6f) + fadeOut()) },
+        modifier = modifier,
+        label = "countdown",
+    ) { left ->
+        if (left > 0) {
+            Text(left.toString(), color = Color.White, fontSize = 120.sp, fontWeight = FontWeight.Light)
+        }
+    }
+}
+
+@Composable
+private fun ExposureSlider(state: CameraState, onSet: (SetSettings) -> Unit) {
+    Surface(shape = CircleShape, color = GlassColor, contentColor = Color.White, modifier = Modifier.padding(bottom = 12.dp)) {
+        Row(Modifier.padding(horizontal = 12.dp).width(240.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Rounded.WbSunny, contentDescription = "Brightness", modifier = Modifier.size(18.dp))
+            Slider(
+                value = state.exposure.toFloat(),
+                onValueChange = { onSet(SetSettings(exposure = Math.round(it))) },
+                valueRange = state.exposureMin.toFloat()..state.exposureMax.toFloat(),
+                colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = Color.White),
+                modifier = Modifier.padding(start = 8.dp),
+            )
+        }
+    }
+}
+
+/** Pixel-style zoom stops; the active pill shows the exact zoom. */
+@Composable
+private fun ZoomPills(state: CameraState, zoom: Float, onSet: (SetSettings) -> Unit) {
+    val stops = listOf(0.5f, 1f, 2f, 5f, 10f).filter { it >= state.zoomMin - 0.05f && it <= state.zoomMax + 0.05f }
+    if (stops.size < 2) return
+    val active = stops.lastOrNull { zoom >= it - 0.05f } ?: stops.first()
+    Surface(shape = CircleShape, color = GlassColor) {
+        Row(Modifier.padding(4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            stops.forEach { stop ->
+                val selected = stop == active
+                Surface(
+                    onClick = { onSet(SetSettings(zoom = stop.coerceIn(state.zoomMin, state.zoomMax))) },
+                    shape = CircleShape,
+                    color = if (selected) Color.White.copy(alpha = 0.2f) else Color.Transparent,
+                    contentColor = if (selected) MaterialTheme.colorScheme.primary else Color.White,
+                    modifier = Modifier.size(44.dp),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            if (selected) "${formatZoom(zoom)}×" else formatZoom(stop),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BottomBar(
+    state: CameraState,
+    onSet: (SetSettings) -> Unit,
+    onShutter: () -> Unit,
+    bottomStart: @Composable () -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 32.dp, vertical = 24.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) { bottomStart() }
+        ShutterButton(onClick = onShutter)
+        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+            if (state.hasFront) {
+                GlassIconButton(
+                    Icons.Rounded.Cameraswitch,
+                    "Switch camera",
+                    { onSet(SetSettings(lens = if (state.lens == Lens.BACK) Lens.FRONT else Lens.BACK)) },
+                    Modifier.size(56.dp),
+                )
+            }
+        }
+    }
+}
+
+private fun flashIcon(flash: String) = when (flash) {
+    Flash.ON -> Icons.Rounded.FlashOn
+    Flash.AUTO -> Icons.Rounded.FlashAuto
+    else -> Icons.Rounded.FlashOff
+}
+
+private fun timerIcon(timer: Int) = when (timer) {
+    0 -> Icons.Rounded.TimerOff
+    3 -> Icons.Rounded.Timer3
+    10 -> Icons.Rounded.Timer10
+    else -> Icons.Rounded.Timer
+}
+
+private fun <T> List<T>.next(current: T): T = this[(indexOf(current) + 1) % size]
+
+private fun formatZoom(z: Float): String =
+    if (z % 1f < 0.05f || z % 1f > 0.95f) Math.round(z).toString() else String.format(Locale.US, "%.1f", z)
