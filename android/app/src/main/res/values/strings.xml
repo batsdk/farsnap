@@ -1,0 +1,8 @@
+<resources>
+    <string name="app_name">Farsnap</string>
+    <string name="role_camera_title">Use as camera</string>
+    <string name="role_camera_body">This phone takes the photo. Set it up on a tripod or prop it up.</string>
+    <string name="role_remote_title">Use as remote</string>
+    <string name="role_remote_body">Control the camera phone, see the live preview and snap from anywhere.</string>
+    <string name="home_footer">Works offline. No account, no ads, every feature free.</string>
+</resources>
