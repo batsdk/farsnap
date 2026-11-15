@@ -68,6 +68,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -116,7 +117,7 @@ fun CameraUi(
     CameraTheme {
         Column(modifier.fillMaxSize().background(Color.Black)) {
             TopBar(state, settingsOpen, onToggleSettings = { settingsOpen = !settingsOpen }, onSet = onSet, onBack = onBack)
-            Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+            Box(Modifier.fillMaxWidth().weight(1f).clipToBounds(), contentAlignment = Alignment.Center) {
                 Viewfinder(state, onSet, onFocus, viewfinder)
                 Box(Modifier.align(Alignment.TopCenter).padding(top = 12.dp)) { status() }
                 // Fully qualified: inside Column > Box the ColumnScope overload would otherwise win.
@@ -218,11 +219,12 @@ private fun Viewfinder(
     val latest by rememberUpdatedState(state)
     val zoom = pinchZoom ?: state.zoom
 
+    // Largest box with the photo's aspect ratio that fits between the top and bottom bars.
+    // (Forcing full width made tall 16:9 frames overflow onto the top bar on shorter screens.)
     Box(
         Modifier
-            .fillMaxWidth()
             .aspectRatio(state.portraitAspect)
-            .clip(RoundedCornerShape(if (state.ratio == Ratio.R16_9) 0.dp else 20.dp)),
+            .clip(RoundedCornerShape(20.dp)),
     ) {
         content()
         GridOverlay(state.grid)

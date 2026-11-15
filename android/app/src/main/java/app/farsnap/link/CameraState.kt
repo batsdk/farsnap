@@ -20,7 +20,7 @@ data class CameraState(
     val flash: String = Flash.OFF,
     val hasFlash: Boolean = false,
     val timer: Int = 0,
-    val ratio: String = Ratio.R4_3,
+    val ratio: String = Ratio.R16_9,
     val grid: String = Grid.OFF,
     val sound: Boolean = true,
     /** Seconds left on the self-timer; 0 when idle. */
@@ -48,7 +48,7 @@ object Flash {
 object Ratio {
     const val R4_3 = "4:3"
     const val R16_9 = "16:9"
-    val all = listOf(R4_3, R16_9)
+    val all = listOf(R16_9, R4_3)
 }
 
 object Grid {
