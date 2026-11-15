@@ -62,6 +62,21 @@ data class SetSettings(
 @SerialName("focus")
 data class Focus(val x: Float, val y: Float) : Control
 
+/** Preview link health, sent by the camera about once a second. `level` 0 = lowest quality. */
+@Serializable
+@SerialName("stream")
+data class StreamStats(
+    val level: Int,
+    val levels: Int,
+    val width: Int,
+    val height: Int,
+    val fps: Float,
+    val rttMs: Int,
+) : Control {
+    /** "720p" style label from the short side. */
+    val label: String get() = "${minOf(width, height)}p"
+}
+
 @Serializable
 @SerialName("capture.done")
 data class CaptureDone(val id: Int, val name: String) : Control

@@ -24,12 +24,13 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
+import app.farsnap.link.StreamStats
 
 /** Controls that float over a live camera image: dark translucent fill, white content. */
 val GlassColor = Color.Black.copy(alpha = 0.45f)
@@ -63,13 +64,14 @@ fun StatusPill(text: String, modifier: Modifier = Modifier, live: Boolean = fals
 @Composable
 private fun PulsingDot(color: Color) {
     val transition = rememberInfiniteTransition(label = "dot")
-    val alpha by transition.animateFloat(
+    val alpha = transition.animateFloat(
         initialValue = 1f,
         targetValue = 0.35f,
         animationSpec = infiniteRepeatable(tween(900), RepeatMode.Reverse),
         label = "dotAlpha",
     )
-    Box(Modifier.size(8.dp).alpha(alpha).background(color, CircleShape))
+    // Read in the draw phase, so the pulse doesn't recompose the camera UI every frame.
+    Box(Modifier.size(8.dp).graphicsLayer { this.alpha = alpha.value }.background(color, CircleShape))
 }
 
 /** Camera screens are always dark, so force light status/navigation bar icons while shown. */
@@ -100,3 +102,13 @@ fun KeepScreenOn() {
         onDispose { view.keepScreenOn = false }
     }
 }
+
+/** Link health dot: green = smooth, amber = degraded, red = struggling. Unknown counts as smooth. */
+fun linkColor(stats: StreamStats?): Color = when {
+    stats == null || stats.rttMs < 150 -> Color(0xFF34C759)
+    stats.rttMs < 300 -> Color(0xFFFFCC00)
+    else -> Color(0xFFFF3B30)
+}
+
+/** "Pixel 9 · 720p" once the camera has reported stream stats. */
+fun linkLabel(name: String, stats: StreamStats?): String = if (stats == null) name else "$name · ${stats.label}"

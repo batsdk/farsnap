@@ -24,8 +24,12 @@ object Routes {
 }
 
 @Composable
-fun FarsnapApp(pairingLink: String?, onPairingLinkHandled: () -> Unit) {
+fun FarsnapApp(pairingLink: String?, onPairingLinkHandled: () -> Unit, startRoute: String? = null) {
     val nav = rememberNavController()
+
+    LaunchedEffect(Unit) {
+        if (startRoute == Routes.CAMERA) nav.navigate(Routes.CAMERA)
+    }
 
     // An opened pairing link jumps straight to the remote, which connects to it.
     LaunchedEffect(pairingLink) {

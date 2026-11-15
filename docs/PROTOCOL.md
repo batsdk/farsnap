@@ -71,6 +71,11 @@ Preview frames, the saved photo and the camera phone's own viewfinder all share 
 Preview v1 = JPEG frames (simple, decodes everywhere). Remote acks frames (`preview.ack`) and Camera
 keeps at most 2 unacked frames in flight → natural back-pressure on slow links. v2 may add H.264.
 
+Adaptive quality (Camera side): frames are scaled to a ladder of long-side/JPEG-quality steps
+(1280/80 → 960/75 → 800/70 → 640/65 → 480/55 → 320/45). Every ~1 s the Camera averages ack round-trip
+time: > 250 ms steps down at once, < 120 ms for 3 windows in a row steps up. Each connection starts at
+800/70. Remotes need no logic beyond acking promptly; they just display whatever size arrives.
+
 ## 5. Control messages
 
 JSON, every message has `"t"` (type). Requests may carry `"id"` (int); replies echo it.
@@ -104,6 +109,7 @@ Previously paired devices (stored `id`) skip the code on the same network.
 |-----|--------|
 | `state` | `camera`: full settings + capabilities (`zoomMin/Max`, `exposureMin/Max/Step`, `hasFlash`, `hasFront`), `countdown` (s left on self-timer), `focusX/Y` (ring position). Sent on connect and on every change; the remote renders its UI from it |
 | `capture.done` | `id` (0 = local shutter), `name` — photo saved on Camera |
+| `stream` | `level` (0 = lowest), `levels`, `width`, `height` (current preview frame), `fps` (delivered), `rttMs` (frame sent → ack). About once a second |
 | `media.begin` | `transferId`, `kind` (`photo`/`video`), `mime`, `size`, `name`, `id` |
 | `media.end` | `transferId`, `sha256` |
 | `error` | `id`, `code`, `message` |

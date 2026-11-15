@@ -25,6 +25,7 @@ import app.farsnap.link.PreviewFrame
 import app.farsnap.link.RejectReason
 import app.farsnap.link.SetSettings
 import app.farsnap.link.StateMessage
+import app.farsnap.link.StreamStats
 import app.farsnap.link.WifiJoin
 import app.farsnap.link.connectToCamera
 import app.farsnap.link.joinWifi
@@ -65,6 +66,10 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     private val _camera = MutableStateFlow(CameraState())
     /** Mirror of the camera phone's settings; drives the same camera UI as on the camera phone. */
     val camera: StateFlow<CameraState> = _camera.asStateFlow()
+
+    private val _stream = MutableStateFlow<StreamStats?>(null)
+    /** Link health reported by the camera; drives the quality dot. */
+    val stream: StateFlow<StreamStats?> = _stream.asStateFlow()
 
     private val _captures = MutableStateFlow(0)
     /** Increments on every confirmed capture; drives the shutter flash. */
@@ -116,6 +121,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
                 connection = null
                 wifi?.release()
                 _preview.value = null
+                _stream.value = null
             }
         }
     }
@@ -149,6 +155,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
                     _events.send("Saved on the camera phone")
                 }
                 is StateMessage -> _camera.value = msg.camera
+                is StreamStats -> _stream.value = msg
                 is ErrorMessage -> _events.send("Camera error: ${msg.message.ifEmpty { msg.code }}")
                 else -> Unit
             }

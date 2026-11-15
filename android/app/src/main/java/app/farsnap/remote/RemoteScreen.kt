@@ -62,6 +62,8 @@ import app.farsnap.ui.common.KeepScreenOn
 import app.farsnap.ui.common.LightSystemBarIcons
 import app.farsnap.ui.camera.CameraUi
 import app.farsnap.ui.common.StatusPill
+import app.farsnap.ui.common.linkColor
+import app.farsnap.ui.common.linkLabel
 
 /** [pairingLink] is a farsnap://pair link opened from outside (system camera, `make pair`). */
 @Composable
@@ -202,6 +204,7 @@ private fun LiveView(vm: RemoteViewModel, peerName: String, onBack: () -> Unit) 
     val frame by vm.preview.collectAsStateWithLifecycle()
     val camera by vm.camera.collectAsStateWithLifecycle()
     val captures by vm.captures.collectAsStateWithLifecycle()
+    val stream by vm.stream.collectAsStateWithLifecycle()
     val flash = remember { Animatable(0f) }
     LaunchedEffect(captures) {
         if (captures > 0) {
@@ -216,7 +219,7 @@ private fun LiveView(vm: RemoteViewModel, peerName: String, onBack: () -> Unit) 
         onFocus = vm::focus,
         onShutter = vm::shutter,
         onBack = onBack,
-        status = { StatusPill(peerName, live = true) },
+        status = { StatusPill(linkLabel(peerName, stream), live = true, dotColor = linkColor(stream)) },
         bottomStart = { GlassIconButton(Icons.Rounded.LinkOff, "Disconnect", vm::scanAgain, Modifier.size(56.dp)) },
     ) {
         Box(Modifier.fillMaxSize().background(Color.Black)) {

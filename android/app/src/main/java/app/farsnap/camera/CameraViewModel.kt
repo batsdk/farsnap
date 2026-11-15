@@ -7,6 +7,7 @@ import android.hardware.display.DisplayManager
 import android.media.MediaActionSound
 import android.net.Uri
 import android.os.Build
+import android.os.SystemClock
 import android.provider.MediaStore
 import android.util.Log
 import android.util.Size
@@ -48,6 +49,7 @@ import app.farsnap.link.PreviewFrame
 import app.farsnap.link.Ratio
 import app.farsnap.link.SetSettings
 import app.farsnap.link.StateMessage
+import app.farsnap.link.StreamStats
 import app.farsnap.link.WifiDirectHost
 import app.farsnap.link.acceptRemote
 import app.farsnap.link.qrCode
@@ -60,6 +62,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.ServerSocket
@@ -72,8 +75,8 @@ import java.util.concurrent.atomic.AtomicInteger
 
 private const val TAG = "FarsnapCamera"
 private const val MAX_FRAMES_IN_FLIGHT = 2
-private const val PREVIEW_JPEG_QUALITY = 70
 private const val FOCUS_RING_MS = 4_000L
+private const val PAIRING_FILE = "pairing-uri.txt"
 
 data class PairingUiState(
     val qr: ImageBitmap? = null,
@@ -82,6 +85,7 @@ data class PairingUiState(
     val peerName: String? = null,
     val shots: Int = 0,
     val lastPhoto: Uri? = null,
+    val stream: StreamStats? = null,
 )
 
 class CameraViewModel(app: Application) : AndroidViewModel(app) {
@@ -125,6 +129,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
     @Volatile private var connection: LinkConnection? = null
     private val framesInFlight = AtomicInteger(0)
     private val seq = AtomicInteger(0)
+    private val quality = AdaptiveQuality()
     private var timerJob: Job? = null
     private var focusJob: Job? = null
 
@@ -193,7 +198,8 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
     private fun applyRatio(ratio: String) {
         val aspect = if (ratio == Ratio.R16_9) AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY
         else AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY
-        val streamSize = if (ratio == Ratio.R16_9) Size(854, 480) else Size(640, 480)
+        // Top of the adaptive-quality ladder; lower levels are scaled down in software, so no rebind.
+        val streamSize = if (ratio == Ratio.R16_9) Size(1280, 720) else Size(960, 720)
         controller.previewResolutionSelector = ResolutionSelector.Builder().setAspectRatioStrategy(aspect).build()
         controller.imageCaptureResolutionSelector = ResolutionSelector.Builder()
             .setAspectRatioStrategy(aspect)
@@ -310,7 +316,9 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
             val hosts = (listOfNotNull(group?.ownerAddress) + Device.localAddresses()).distinct()
             val pairing = PairingInfo(hosts, DEFAULT_PORT, code, group?.ssid, group?.passphrase, Build.MODEL)
             val uri = pairing.toUri()
-            Log.i(TAG, "Pairing URI: $uri") // Read by `make pair` for emulator testing.
+            Log.i(TAG, "Pairing URI: $uri")
+            // `make pair` reads this via `adb run-as` (debug builds only) to pair the emulator.
+            File(getApplication<Application>().cacheDir, PAIRING_FILE).writeText(uri)
             _pairing.update { it.copy(qr = qrCode(uri), directNetwork = group?.ssid) }
             serve(socket)
         }
@@ -326,6 +334,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
             }
             connection = conn
             framesInFlight.set(0)
+            quality.reset()
             _pairing.update { it.copy(peerName = hello.name) }
             val sync = viewModelScope.launch {
                 _camera.collect { state ->
@@ -343,7 +352,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
                 sync.cancel()
                 conn.close()
                 connection = null
-                _pairing.update { it.copy(peerName = null) }
+                _pairing.update { it.copy(peerName = null, stream = null) }
             }
         }
     }
@@ -352,6 +361,11 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         val msg = (incoming as? Incoming.Message)?.control ?: return
         if (msg is PreviewAck) {
             framesInFlight.updateAndGet { (it - 1).coerceAtLeast(0) }
+            quality.onAck(msg.seq, SystemClock.elapsedRealtime())?.let { stats ->
+                Log.d(TAG, "stream ${stats.label} q${quality.level.jpegQuality} ${"%.1f".format(stats.fps)}fps ${stats.rttMs}ms")
+                _pairing.update { it.copy(stream = stats) }
+                reply(stats)
+            }
             return
         }
         viewModelScope.launch(Dispatchers.Main) {
@@ -375,18 +389,21 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         val crop = image.cropRect
         val full = image.use { it.toBitmap() }
         // Match the viewport the camera phone shows, so both screens frame the shot identically.
-        val bitmap = if (crop.width() in 1 until full.width || crop.height() in 1 until full.height) {
+        val cropped = if (crop.width() in 1 until full.width || crop.height() in 1 until full.height) {
             Bitmap.createBitmap(full, crop.left, crop.top, crop.width(), crop.height()).also { full.recycle() }
         } else {
             full
         }
+        val level = quality.level
+        val bitmap = cropped.scaledToFit(level.maxSide)
         val jpeg = ByteArrayOutputStream().use {
-            bitmap.compress(Bitmap.CompressFormat.JPEG, PREVIEW_JPEG_QUALITY, it)
+            bitmap.compress(Bitmap.CompressFormat.JPEG, level.jpegQuality, it)
             it.toByteArray()
         }
+        val frame = PreviewFrame(seq.incrementAndGet(), rotation, jpeg)
+        quality.onSent(frame.seq, bitmap.width, bitmap.height, SystemClock.elapsedRealtime())
         bitmap.recycle()
         framesInFlight.incrementAndGet()
-        val frame = PreviewFrame(seq.incrementAndGet(), rotation, jpeg)
         viewModelScope.launch {
             try {
                 conn.sendFrame(FrameType.PREVIEW_FRAME, frame.encode())
@@ -394,6 +411,13 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
                 // Reader loop notices the disconnect.
             }
         }
+    }
+
+    private fun Bitmap.scaledToFit(maxSide: Int): Bitmap {
+        val longSide = maxOf(width, height)
+        if (longSide <= maxSide) return this
+        val scale = maxSide.toFloat() / longSide
+        return Bitmap.createScaledBitmap(this, (width * scale).toInt(), (height * scale).toInt(), true).also { recycle() }
     }
 
     private fun reply(msg: Control) {
@@ -416,5 +440,6 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         connection?.close()
         server?.close()
         wifiDirect.stop()
+        File(getApplication<Application>().cacheDir, PAIRING_FILE).delete() // Its code is dead now.
     }
 }

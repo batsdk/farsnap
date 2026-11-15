@@ -25,12 +25,12 @@ Android phone hosts its own network + QR code that the iPhone scans and joins. B
 - [ ] Remembered devices (skip code next time)
 - [ ] Auto-reconnect after drop, phone call, or app backgrounded
 - [ ] Keep link alive in background (foreground service) while recording
-- [ ] Connection quality indicator (latency, fps)
+- [x] Connection quality indicator (green/amber/red dot + stream resolution, both phones)
 
 ## 2. Live preview
 - [x] Camera: CameraX preview + frame encoder (JPEG, back-pressure via `preview.ack`)
 - [x] Remote: full-screen live viewfinder, correct rotation
-- [ ] Adaptive quality (drop resolution/quality on weak link)
+- [x] Adaptive quality (RTT-driven ladder 180p–720p, steps down fast, up after 3 good seconds)
 - [ ] Live preview while recording video
 - [ ] Choppy preview hint (mixed pairs: turn off Android Wi-Fi client)
 

@@ -60,4 +60,6 @@ dependencies {
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.zxing.core)
     implementation(libs.mlkit.barcode.scanning)
+
+    testImplementation(libs.junit)
 }

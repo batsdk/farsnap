@@ -22,6 +22,10 @@ Real users pair by scanning the camera's QR code. The emulator can't scan or joi
 so `make pair` reads the QR link from the camera's log and opens it on the emulator over USB.
 Real phone-to-phone pairing needs two physical phones.
 
+Testing adaptive preview quality: `make relay` (in its own terminal), then `make pair PORT=47821`,
+then `make slow` to toggle a 600 kbit/s limit (`KBPS=` to change). Watch with `make logs`.
+`make test` runs the JVM unit tests.
+
 Testing without a second device:
 - `scripts/fake_camera.py photo.jpg --code 123456` — fake camera on the Mac; emulator remote connects to `10.0.2.2`.
 - `scripts/link_probe.py 127.0.0.1 47820 CODE --shoot` — fake remote; checks a real camera (after `adb forward tcp:47820 tcp:47820`).

@@ -69,6 +69,8 @@ import app.farsnap.ui.common.GlassIconButton
 import app.farsnap.ui.common.KeepScreenOn
 import app.farsnap.ui.common.LightSystemBarIcons
 import app.farsnap.ui.common.StatusPill
+import app.farsnap.ui.common.linkColor
+import app.farsnap.ui.common.linkLabel
 
 @Composable
 fun CameraScreen(onBack: () -> Unit, vm: CameraViewModel = viewModel()) {
@@ -100,7 +102,11 @@ fun CameraScreen(onBack: () -> Unit, vm: CameraViewModel = viewModel()) {
             status = {
                 val peer = pairing.peerName
                 when {
-                    peer != null -> StatusPill("Connected to $peer", live = true)
+                    peer != null -> StatusPill(
+                        linkLabel("Connected to $peer", pairing.stream),
+                        live = true,
+                        dotColor = linkColor(pairing.stream),
+                    )
                     sheetHidden -> GlassIconButton(Icons.Rounded.QrCode2, "Show QR code", { sheetHidden = false })
                 }
             },
