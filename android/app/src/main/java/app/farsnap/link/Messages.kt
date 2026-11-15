@@ -1,0 +1,69 @@
+package app.farsnap.link
+
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.json.Json
+
+const val PROTOCOL_VERSION = 1
+const val DEFAULT_PORT = 47820
+
+/** CONTROL messages from docs/PROTOCOL.md §5. The `t` field selects the subtype. */
+@Serializable
+sealed interface Control
+
+@Serializable
+@SerialName("hello")
+data class Hello(
+    val v: Int,
+    val role: String,
+    val name: String,
+    val id: String,
+    val platform: String,
+    val code: String? = null,
+) : Control
+
+@Serializable
+@SerialName("welcome")
+data class Welcome(val v: Int, val name: String, val id: String, val platform: String) : Control
+
+@Serializable
+@SerialName("reject")
+data class Reject(val reason: String) : Control
+
+@Serializable
+@SerialName("preview.ack")
+data class PreviewAck(val seq: Int) : Control
+
+@Serializable
+@SerialName("capture.photo")
+data class CapturePhoto(val id: Int, val timer: Int = 0, val burst: Int = 1) : Control
+
+@Serializable
+@SerialName("capture.done")
+data class CaptureDone(val id: Int, val name: String) : Control
+
+@Serializable
+@SerialName("error")
+data class ErrorMessage(val id: Int? = null, val code: String, val message: String = "") : Control
+
+object RejectReason {
+    const val BAD_CODE = "bad_code"
+    const val VERSION = "version"
+    const val BUSY = "busy"
+}
+
+val LinkJson = Json {
+    classDiscriminator = "t"
+    ignoreUnknownKeys = true
+    explicitNulls = false
+}
+
+fun Control.encode(): ByteArray = LinkJson.encodeToString(Control.serializer(), this).encodeToByteArray()
+
+/** Returns null for message types this version doesn't know (§7: ignore them). */
+fun decodeControl(payload: ByteArray): Control? = try {
+    LinkJson.decodeFromString(Control.serializer(), payload.decodeToString())
+} catch (_: SerializationException) {
+    null
+}

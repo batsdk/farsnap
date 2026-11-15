@@ -98,6 +98,7 @@ Previously paired devices (stored `id`) skip the code on the same network.
 |-----|--------|
 | `state` | full current settings + `recording`, `battery`, `storageFreeMb` |
 | `countdown` | `remaining` |
+| `capture.done` | `id` (0 = local shutter), `name` — photo saved on Camera |
 | `media.begin` | `transferId`, `kind` (`photo`/`video`), `mime`, `size`, `name`, `id` |
 | `media.end` | `transferId`, `sha256` |
 | `error` | `id`, `code`, `message` |

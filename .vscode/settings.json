@@ -1,0 +1,4 @@
+{
+  "files.exclude": { "**/.gradle": true, "**/build": true, "**/.kotlin": true },
+  "kotlin.java.home": "/Applications/Android Studio.app/Contents/jbr/Contents/Home"
+}
