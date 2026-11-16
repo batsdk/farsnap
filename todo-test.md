@@ -75,7 +75,7 @@ A real phone as the remote gives far better fps than the emulator, which maxes o
 - [x] Remote view flips when the setting changes, matching what will be saved
 
 ### Pro controls (Camera2 interop)
-- [x] Pro button (sliders icon) in the top bar — Flip 5 back camera: manual sensor, ISO 50–3200, shutter to 1/10 s, focus ∞–10 cm, 5 WB presets
+- [x] Pro chip ("Pro", next to the zoom pills; was a sliders icon in the top bar until 2026-11-17) — Flip 5 back camera: manual sensor, ISO 50–3200, shutter to 1/10 s, focus ∞–10 cm, 5 WB presets
 - [x] Hidden in Night / Portrait / HDR (extensions don't take manual settings) — Portrait on the Flip 5
 - [x] Exposure Manual: ISO slider visibly brightens/darkens the preview; label shows "ISO n" (label no longer wraps)
 - [x] Shutter slider: dark → bright; Flip 5 range is 1/52176 … ~1/10, so no "0.5s" there
@@ -234,6 +234,13 @@ Two real phones. Logs: `adb logcat -s FarsnapDiscovery FarsnapRemote FarsnapCame
 - [x] Remote with Nearby devices denied: Wi-Fi Direct ones not listed, no auto-connect, chip still works · [ ] same-Wi-Fi cameras still listed
 - [ ] Camera with Wi-Fi Direct unavailable (no permission): still listed over the same Wi-Fi
 - [ ] Remote's own home Wi-Fi keeps working while the scan screen browses
+
+### Camera UI layout (2026-11-17)
+- [x] Top bar: Back · (Swap) · ratio 16:9/4:3 · flash (torch in Video) · timer · ⚙ Settings; ratio hidden in Video (Flip 5)
+- [x] ⚙ opens a sheet at 3/5 height: "Photo"/"Video"/"Portrait" section, then "Both phones" (Save on, shutter sound, camera phone screen); no flash/timer/ratio rows
+- [x] Drag the handle up → near full height; ✕ closes · [ ] drag down / tap outside closes
+- [x] "Pro" chip next to the zoom pills opens the pro panel; chip turns into "✕ Pro"
+- [ ] Same on the remote phone; small screens: Pro chip + zoom pills fit on one row
 
 ### Phone ↔ phone Wi-Fi Direct (`make p2p`)
 Plug in both phones (unlocked, Wi-Fi on), run `make p2p`, tap Connect on the remote's prompt. First phone = camera;
