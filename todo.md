@@ -1,7 +1,7 @@
 # Farsnap — TODO
 
 Feature parity with SayCheese (incl. every Pro feature) + a few extras from alternatives.
-No ads, no paywall, no watermark, no account, no internet. Watch apps out of scope.
+No ads, no paywall, no watermark, no account, no internet. Wear OS watch remote planned (§13); Apple Watch / Garmin out of scope.
 
 Legend: `[ ]` todo · `[~]` in progress / built but untested · `[x]` done · *(alt)* = from alternatives, not SayCheese
 Device test checklist: [`todo-test.md`](todo-test.md).
@@ -30,6 +30,8 @@ Android phone hosts its own network + QR code that the iPhone scans and joins. B
 - [x] Pause stream while remote app is hidden; "camera paused" overlay while camera app is hidden
 - [ ] Keep link alive in background (foreground service) while recording
 - [x] Connection quality indicator (green/amber/red dot + stream resolution, both phones)
+- [ ] Wi-Fi Direct group on 2.4 GHz (or retry on another band) when a remote can't join a 5 GHz group (Flip 5 → Pixel 4 XL camera failed on 5180 MHz)
+- [ ] Bluetooth control link for long range / when Wi-Fi is off: shutter + settings, no preview (SayCheese claims 300 m over Bluetooth + Wi-Fi Direct)
 
 ## 2. Live preview
 - [x] Camera: CameraX preview + frame encoder (JPEG, back-pressure via `preview.ack`)
@@ -53,13 +55,13 @@ Android phone hosts its own network + QR code that the iPhone scans and joins. B
 Pixel-camera style UI, identical on both phones (camera phone = source of truth, `state` / `set`).
 - [x] Same framing on camera, remote and saved photo (WYSIWYG)
 - [x] Zoom (pinch + slider, ultra-wide 0.5x where available)
-- [x] Tap to focus (+ brightness slider) · [ ] focus/exposure lock
+- [x] Tap to focus (+ brightness slider) · [ ] focus/exposure lock (AE/AF lock: lock once, people walk into the frame without exposure or focus jumping)
 - [x] Exposure / brightness compensation
 - [x] Flash: off / auto / on · [~] torch (video) — built, needs device test
 - [~] Night mode (CameraX Extensions) — built, needs device test
 - [x] Front / back camera switch
 - [x] Aspect ratios 4:3, 16:9 · [ ] 1:1, full
-- [x] Grid overlay 3×3 / 4×4 · [ ] level *(alt)*
+- [x] Grid overlay 3×3 / 4×4 · [ ] level / horizon line *(alt)* · [ ] golden ratio, centre mark, social-media safe area *(alt)*
 - [~] Mirror front camera toggle *(alt)* — built, needs device test
 - [~] Pro controls: ISO, shutter speed, white balance, manual focus (Camera2 interop) — built, needs device test
 - [~] Night mode + Portrait (CameraX Extensions, where the phone supports them) — built, needs device test
@@ -70,12 +72,18 @@ Pixel-camera style UI, identical on both phones (camera phone = source of truth,
 - [x] Remote start / stop recording, REC timer on both screens
 - [x] Video size (4K / 1080p / 720p) + frame rate (30 / 60) where supported. Only combos that bind next to preview + analysis are offered: Pixel 4 XL 1080p/720p at 30 or 60, Flip 5 1080p/720p at 30 (neither runs 4K with the live preview)
 - [~] Audio recorded on camera phone (mic permission; silent without it) — built, needs device test
+- [ ] Shutter-angle helper (180° rule: shutter follows the frame rate) *(alt)*
+- [ ] Codec + bitrate choice (H.264 / HEVC) *(alt)*
+- [ ] 10-bit HDR video (HLG) where the phone supports it *(alt)*
+- [ ] Stabilisation on / off *(alt)*
+- [ ] Mic level meter on the remote *(alt)*
+- [ ] Focus pull: tap point A and point B on the remote, camera racks focus between them while recording *(alt)*
 
 ## 6. Media
 - [x] Transfer captures to remote (128 KiB MEDIA_CHUNKs, sha256 verified, full quality, queued + resent after a drop)
 - [x] Save on: Both / Camera / Remote (settings, both phones; never "nowhere"; camera copy deleted only after a verified transfer)
 - [~] Save to gallery (MediaStore, `Pictures/Farsnap`, `Movies/Farsnap`)
-- [ ] In-app gallery of the session's shots + share sheet
+- [ ] In-app gallery of the session's shots + share sheet (review the last shots on the remote at full quality)
 - [x] Transfer progress for videos ("Receiving video 45%" pill on the remote; photos too)
 
 ## 7. Hands-free
@@ -96,9 +104,10 @@ Pixel-camera style UI, identical on both phones (camera phone = source of truth,
 
 ## 10. Polish
 - [x] Material 3 Expressive redesign (home, camera, remote)
+- [x] Camera UI layout: ⚙ settings sheet at 3/5 height (this-mode section + "Both phones"), "Pro" chip by the zoom pills, ratio toggle in the top bar (2026-11-17)
 - [x] Onboarding (3-page intro, first launch only) + permission rationale before each role's system prompt, Settings path when denied for good
 - [ ] Adaptive launcher icon + themed icon
-- [ ] Tablet / foldable layouts
+- [ ] Tablet / foldable layouts (tablet as a big viewfinder, like SayCheese's iPad mode)
 - [ ] Localization
 - [ ] Release build, signing, F-Droid / Play listing
 
@@ -106,3 +115,25 @@ Pixel-camera style UI, identical on both phones (camera phone = source of truth,
 - [ ] SwiftUI app implementing `docs/PROTOCOL.md`
 - [ ] iOS ↔ iOS via Network.framework peer-to-peer (Bonjour + `includePeerToPeer`)
 - [ ] Join Android network via QR (`NEHotspotConfiguration`)
+
+## 12. Pro tools *(alt)*
+Exposure and focus aids are worked out on the remote from the preview frames it already gets, so the camera phone does no extra work.
+- [ ] Live histogram (remote and camera)
+- [ ] Clipping warnings / zebras: stripes over blown highlights (and crushed shadows)
+- [ ] Focus peaking: coloured edges on what's in focus (makes manual focus usable from metres away)
+- [ ] White balance in Kelvin (2000–10000 K) + tint, instead of 5 presets
+- [ ] RAW (DNG) photos, alone or with the JPEG
+- [ ] Exposure bracketing: 3 / 5 shots at different exposures with one press, for HDR merging later
+
+## 13. Watch remote
+SayCheese's newest feature (Apple Watch + Garmin). Wear OS for us.
+- [ ] Wear OS app as the remote: shutter, timer, flash, zoom, lens switch
+- [ ] Live preview on the watch (low-res)
+- [ ] Shake the watch to shoot *(alt)*
+- [ ] Works with the phone's screen off / app in the background (needs the foreground service, §1)
+
+## 14. Multi-camera *(alt)*
+Blackmagic Camera style: one remote, several camera phones (events, multi-angle shoots). The protocol is one-to-one today.
+- [ ] Remote connected to several cameras at once; tiled previews, tap one to control it
+- [ ] Shutter / record on all cameras at once
+- [ ] Per-camera Save on, battery and storage
