@@ -125,7 +125,7 @@ def check_sequence(s, settings, expected, timeout):
                     break
     s.settimeout(10)
     elapsed = time.time() - start
-    print(f"{settings['drive']}: {saved}/{expected} saved in {elapsed:.1f}s")
+    print(f"{settings['drive']}: {saved}/{expected} saved in {elapsed:.1f}s ({saved / elapsed:.1f} shots/s)")
     send_json(s, {"t": "set", "drive": "single"})
     if saved != expected:
         sys.exit(f"{settings['drive']} check FAILED")
@@ -177,10 +177,15 @@ def main():
                     check_pause(s)
                 if a.video:
                     check_video(s, a.video)
+                if a.burst and a.burst not in (5, 10, 20):
+                    sys.exit("--burst needs 5, 10 or 20")
                 if a.burst:
                     check_sequence(s, {"drive": "burst", "burstCount": a.burst}, a.burst, timeout=30)
                 if a.interval:
                     sec, shots = (int(x) for x in a.interval.split(":"))
+                    # The camera ignores values outside its option lists (and keeps its default).
+                    if sec not in (2, 5, 10, 30, 60) or shots not in (10, 30, 100):
+                        sys.exit("--interval needs SEC in 2/5/10/30/60 and SHOTS in 10/30/100")
                     check_sequence(s, {"drive": "interval", "intervalSec": sec, "intervalShots": shots}, shots, timeout=sec * shots + 20)
                 if not a.shoot:
                     return

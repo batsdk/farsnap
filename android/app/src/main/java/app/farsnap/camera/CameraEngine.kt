@@ -19,6 +19,7 @@ import android.provider.MediaStore
 import android.util.Log
 import android.util.Size
 import android.view.Display
+import androidx.exifinterface.media.ExifInterface
 import androidx.annotation.OptIn
 import androidx.camera.camera2.interop.Camera2CameraControl
 import androidx.camera.camera2.interop.Camera2CameraInfo
@@ -30,6 +31,7 @@ import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
+import androidx.camera.core.ImageProxy
 import androidx.camera.core.ZoomState
 import androidx.camera.core.resolutionselector.AspectRatioStrategy
 import androidx.camera.core.resolutionselector.ResolutionSelector
@@ -62,6 +64,9 @@ import app.farsnap.link.SetSettings
 import app.farsnap.link.WhiteBalance
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -69,18 +74,21 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
+import java.io.ByteArrayOutputStream
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+import kotlin.math.abs
 
 private const val TAG = "FarsnapEngine"
 private const val FOCUS_RING_MS = 4_000L
 /** Longer exposures make the live preview unusable; 1/2 s is plenty for a phone on a tripod. */
 private const val MAX_SHUTTER_NS = 500_000_000L
-/** Don't let one stuck burst shot stall the rest. */
-private const val BURST_SHOT_TIMEOUT_MS = 3_000L
 
 /**
  * Owns the camera: CameraX controller, extension modes (Night, Portrait, HDR), Camera2 pro controls,
@@ -121,6 +129,8 @@ class CameraEngine(
     }
 
     private val mainExecutor = ContextCompat.getMainExecutor(app)
+    /** Burst callbacks: copying JPEG bytes off the main thread keeps the UI smooth mid-burst. */
+    private val saveExecutor = Executors.newSingleThreadExecutor()
     private val shutterSound = MediaActionSound().apply {
         load(MediaActionSound.SHUTTER_CLICK)
         load(MediaActionSound.START_VIDEO_RECORDING)
@@ -128,7 +138,7 @@ class CameraEngine(
     }
     private var extensions: ExtensionsManager? = null
     private var highResSizes: Set<Dim> = emptySet()
-    /** Zoom to restore after the camera restarts (ratio/mode changes rebind it at 1×). */
+    /** Zoom to hold across camera restarts (ratio/mode changes rebind it at 1×); cleared by the next user zoom. */
     private var restoreZoom: Float? = null
     private var timerJob: Job? = null
     private var sequenceJob: Job? = null
@@ -136,9 +146,11 @@ class CameraEngine(
     private var focusJob: Job? = null
 
     private val zoomObserver = Observer<ZoomState> { zoom ->
+        // A mode switch rebinds up to twice and each new camera starts at 1×, so the target stays
+        // until the user zooms or switches lens (a stale 2× from the outgoing camera isn't "restored").
         restoreZoom?.let { target ->
-            restoreZoom = null
-            controller.setZoomRatio(target.coerceIn(zoom.minZoomRatio, zoom.maxZoomRatio))
+            val clamped = target.coerceIn(zoom.minZoomRatio, zoom.maxZoomRatio)
+            if (abs(zoom.zoomRatio - clamped) >= 0.01f) controller.setZoomRatio(clamped)
         }
         _state.update { it.copy(zoom = zoom.zoomRatio, zoomMin = zoom.minZoomRatio, zoomMax = zoom.maxZoomRatio) }
         onCameraBound() // Zoom state changes whenever a (new) camera is bound.
@@ -163,6 +175,7 @@ class CameraEngine(
     fun apply(set: SetSettings) {
         val s = _state.value
         set.lens?.takeIf { it != s.lens && !s.recording }?.let { lens ->
+            restoreZoom = null // A new lens starts at its own 1×.
             _state.update { it.copy(lens = lens, exposure = 0, focusX = null, focusY = null, manualFocus = false) }
             refreshModes() // Front cameras often lack Night/Portrait.
             rebindSelector()
@@ -183,7 +196,10 @@ class CameraEngine(
             _state.update { it.copy(hdr = hdr) }
             rebindSelector()
         }
-        set.zoom?.let { controller.setZoomRatio(it.coerceIn(s.zoomMin, s.zoomMax)) }
+        set.zoom?.let {
+            restoreZoom = null // The user's zoom wins over one we're still restoring.
+            controller.setZoomRatio(it.coerceIn(s.zoomMin, s.zoomMax))
+        }
         set.exposure?.let { index ->
             val clamped = index.coerceIn(s.exposureMin, s.exposureMax)
             controller.cameraControl?.setExposureCompensationIndex(clamped)
@@ -319,6 +335,9 @@ class CameraEngine(
         // Video keeps ImageAnalysis next to the recorder, so the remote's live preview never stops.
         // Phones that can't run three streams get them merged by CameraX (stream sharing).
         val main = if (s.mode == Mode.VIDEO) CameraController.VIDEO_CAPTURE else CameraController.IMAGE_CAPTURE
+        // Each call rebinds, so order them to never pair analysis with an extension that refuses it:
+        // leaving Portrait, switch the selector before analysis comes back; entering it, drop analysis first.
+        if (analysisOk && controller.cameraSelector != selector) controller.cameraSelector = selector
         controller.setEnabledUseCases(main or (if (analysisOk) CameraController.IMAGE_ANALYSIS else 0))
         _streamFromPreview.value = !analysisOk
         if (controller.cameraSelector != selector) controller.cameraSelector = selector
@@ -512,15 +531,97 @@ class CameraEngine(
         }
     }
 
-    /** Fires the next shot as soon as the sensor has captured the previous one; saves finish in the background. */
+    /**
+     * Burst captures into memory and hands each JPEG to a background saver, so the camera is free for
+     * the next shot as soon as the bytes are copied. (Saving straight to the gallery made every shot
+     * wait for the previous file write: ~0.8 s per shot.)
+     */
     private suspend fun burst(requestId: Int, count: Int, folder: String) {
         _state.update { it.copy(capturing = true) }
-        val shots = (1..count).map { index ->
-            takePhoto(requestId, folder, index).also { shot ->
-                withTimeoutOrNull(BURST_SHOT_TIMEOUT_MS) { shot.started.await() }
+        val mirror = _state.value.let { it.lens == Lens.FRONT && it.mirror }
+        val saves = (1..count).mapNotNull { index ->
+            val shot = try {
+                captureToMemory()
+            } catch (e: ImageCaptureException) {
+                Log.e(TAG, "Burst shot $index failed", e)
+                onCaptureFailed?.invoke(requestId, e.message.orEmpty())
+                return@mapNotNull null
             }
+            scope.launch(Dispatchers.IO) { saveBurstShot(shot, mirror, folder, index, requestId) }
         }
-        shots.forEach { it.saved.await() }
+        saves.joinAll()
+    }
+
+    private class MemoryShot(val jpeg: ByteArray, val rotation: Int)
+
+    private suspend fun captureToMemory(): MemoryShot = suspendCancellableCoroutine { cont ->
+        controller.takePicture(
+            saveExecutor,
+            object : ImageCapture.OnImageCapturedCallback() {
+                override fun onCaptureStarted() {
+                    if (_state.value.sound || mustPlayShutterSound()) shutterSound.play(MediaActionSound.SHUTTER_CLICK)
+                }
+
+                override fun onCaptureSuccess(image: ImageProxy) {
+                    val shot = image.use { MemoryShot(it.jpegBytes(), it.imageInfo.rotationDegrees) }
+                    cont.resume(shot)
+                }
+
+                override fun onError(exception: ImageCaptureException) {
+                    cont.resumeWithException(exception)
+                }
+            },
+        )
+    }
+
+    /** JPEG straight from the camera when possible; re-encode only if the pipeline handed us YUV. */
+    private fun ImageProxy.jpegBytes(): ByteArray {
+        if (format == ImageFormat.JPEG) {
+            val buffer = planes[0].buffer
+            return ByteArray(buffer.remaining()).also { buffer.get(it) }
+        }
+        val bitmap = toBitmap()
+        return ByteArrayOutputStream().use {
+            bitmap.compress(Bitmap.CompressFormat.JPEG, 95, it)
+            bitmap.recycle()
+            it.toByteArray()
+        }
+    }
+
+    /** Writes rotation (and mirror) as EXIF, like the gallery path does, then adds it to the gallery. */
+    private fun saveBurstShot(shot: MemoryShot, mirror: Boolean, folder: String, index: Int, requestId: Int) {
+        val name = "Farsnap_${folder}_%03d".format(Locale.US, index)
+        val temp = File(app.cacheDir, "$name.jpg")
+        try {
+            temp.writeBytes(shot.jpeg)
+            ExifInterface(temp).apply {
+                resetOrientation()
+                rotate(shot.rotation)
+                if (mirror) flipHorizontally()
+                saveAttributes()
+            }
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+                put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg")
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/Farsnap/$folder")
+                    put(MediaStore.MediaColumns.IS_PENDING, 1) // Hidden from the gallery until complete.
+                }
+            }
+            val resolver = app.contentResolver
+            val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: error("MediaStore insert failed")
+            resolver.openOutputStream(uri)?.use { out -> temp.inputStream().use { it.copyTo(out) } }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                resolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
+            }
+            _state.update { it.copy(sequenceTaken = it.sequenceTaken + 1) }
+            onCaptured?.invoke(requestId, name, uri)
+        } catch (e: Exception) {
+            Log.e(TAG, "Saving burst shot $index failed", e)
+            onCaptureFailed?.invoke(requestId, "Couldn't save burst photo $index")
+        } finally {
+            temp.delete()
+        }
     }
 
     /** One shot every [seconds], timed from the start of each shot, for [total] shots (0 = until stopped). */
@@ -633,7 +734,10 @@ class CameraEngine(
         return shot
     }
 
-    /** Burst trades a little quality for speed; everything else takes the best-quality path. */
+    /**
+     * Burst trades a little quality for speed; everything else takes the best-quality path.
+     * (Zero-shutter-lag isn't an option: alongside preview + analysis it fails to bind on the Flip 5.)
+     */
     private fun applyCaptureMode() {
         val mode = if (_state.value.effectiveDrive == Drive.BURST) ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY
         else ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY
@@ -649,6 +753,7 @@ class CameraEngine(
 
     fun release() {
         recording?.stop()
+        saveExecutor.shutdown()
         controller.zoomState.removeObserver(zoomObserver)
         controller.clearImageAnalysisAnalyzer()
         shutterSound.release()

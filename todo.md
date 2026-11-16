@@ -41,7 +41,7 @@ Android phone hosts its own network + QR code that the iPhone scans and joins. B
 - [x] Remote shutter → photo
 - [x] Self-timer (3 / 10 s) with countdown on both screens
 - [x] Burst *(alt)*: 5 / 10 / 20, back-to-back captures, own folder (tested: 10/10)
-- [ ] Faster burst: ~0.8 s/shot on the Flip 5; try zero-shutter-lag capture where supported
+- [x] Faster burst: in-memory capture + background saving — 2.1 shots/s on the Flip 5 (was 1.2), 1.9 on the Pixel 4 XL. Zero-shutter-lag dropped: it can't bind next to preview + analysis on the Flip 5 (crash)
 - [x] Interval / time-lapse photos *(alt)*: every 2 s – 1 min, 10 / 30 / 100 / ∞ shots (tested: 30/30)
 - [ ] Assemble an interval run into a time-lapse video (with video recording)
 - [x] Silent mode (no shutter sound where the OS allows it)

@@ -94,7 +94,15 @@ private fun ProRow(title: String, auto: Boolean, onAuto: (Boolean) -> Unit) {
 @Composable
 private fun LabeledSlider(label: String, value: Float, range: ClosedFloatingPointRange<Float>, onChange: (Float) -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Text(label, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, modifier = Modifier.width(72.dp))
+        // Wide enough for "ISO 3200" / "1/40000" at large font sizes without wrapping.
+        Text(
+            label,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            softWrap = false,
+            modifier = Modifier.width(88.dp),
+        )
         Slider(
             value = value.coerceIn(range),
             onValueChange = onChange,
