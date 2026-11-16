@@ -62,12 +62,22 @@ fun FarsnapApp(pairingLink: String?, onPairingLinkHandled: () -> Unit, startRout
                 onRemote = { nav.navigateOnce(entry, Routes.remote()) },
             )
         }
-        composable(Routes.CAMERA) { CameraScreen(onBack = { nav.popBackStack() }) }
+        // A role swap replaces one role's screen with the other's; Back still goes home.
+        composable(Routes.CAMERA) {
+            CameraScreen(
+                onBack = { nav.popBackStack() },
+                onSwap = { nav.navigate(Routes.remote()) { popUpTo(Routes.CAMERA) { inclusive = true } } },
+            )
+        }
         composable(
             Routes.REMOTE,
             arguments = listOf(navArgument("link") { type = NavType.StringType; nullable = true }),
         ) { entry ->
-            RemoteScreen(onBack = { nav.popBackStack() }, pairingLink = entry.arguments?.getString("link"))
+            RemoteScreen(
+                onBack = { nav.popBackStack() },
+                onSwap = { nav.navigate(Routes.CAMERA) { popUpTo(Routes.REMOTE) { inclusive = true } } },
+                pairingLink = entry.arguments?.getString("link"),
+            )
         }
     }
 }

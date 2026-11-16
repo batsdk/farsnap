@@ -126,6 +126,8 @@ fun CameraUi(
     modifier: Modifier = Modifier,
     status: @Composable () -> Unit = {},
     bottomStart: @Composable () -> Unit = {},
+    /** Extra buttons next to Back, e.g. swap roles. */
+    topStart: @Composable RowScope.() -> Unit = {},
     viewfinder: @Composable () -> Unit,
 ) {
     var settingsOpen by rememberSaveable { mutableStateOf(false) }
@@ -140,6 +142,7 @@ fun CameraUi(
                 onTogglePro = { proOpen = !proOpen },
                 onSet = onSet,
                 onBack = onBack,
+                topStart = topStart,
             )
             Box(Modifier.fillMaxWidth().weight(1f).clipToBounds(), contentAlignment = Alignment.Center) {
                 Viewfinder(state, proOpen && state.proAvailable, onSet, onFocus, viewfinder)
@@ -186,12 +189,14 @@ private fun TopBar(
     onTogglePro: () -> Unit,
     onSet: (SetSettings) -> Unit,
     onBack: () -> Unit,
+    topStart: @Composable RowScope.() -> Unit,
 ) {
     Row(
         Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         GlassIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "Back", onBack)
+        topStart()
         Spacer(Modifier.weight(1f))
         if (state.proAvailable) {
             GlassIconButton(
@@ -267,9 +272,28 @@ private fun SettingsPanel(state: CameraState, onSet: (SetSettings) -> Unit) {
             if (!video) DriveRows(state, onSet)
             SettingRow("Grid", Grid.all, state.grid, { if (it == Grid.OFF) "Off" else it.replace("x", "×") }) { onSet(SetSettings(grid = it)) }
             SettingRow("Shutter sound", listOf(true, false), state.sound, { if (it) "On" else "Off" }) { onSet(SetSettings(sound = it)) }
+            SaveRow(state, onSet)
+            SettingRow("Camera phone screen", listOf(true, false), state.dimScreen, { if (it) "Dim when idle" else "Stay bright" }) {
+                onSet(SetSettings(dimScreen = it))
+            }
         }
     }
 }
+
+/** Where shots are kept. One choice of three, so they can never be saved nowhere. */
+@Composable
+private fun SaveRow(state: CameraState, onSet: (SetSettings) -> Unit) {
+    val selected = when {
+        state.saveOnCamera && state.saveOnRemote -> SaveOn.BOTH
+        state.saveOnRemote -> SaveOn.REMOTE
+        else -> SaveOn.CAMERA
+    }
+    SettingRow("Save on", SaveOn.entries, selected, { it.label }) {
+        onSet(SetSettings(saveOnCamera = it != SaveOn.REMOTE, saveOnRemote = it != SaveOn.CAMERA))
+    }
+}
+
+private enum class SaveOn(val label: String) { BOTH("Both"), CAMERA("Camera"), REMOTE("Remote") }
 
 /** Single / Burst / Interval, plus the options for whichever is chosen. Locked while a run is going. */
 @Composable

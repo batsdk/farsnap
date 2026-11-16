@@ -1,15 +1,19 @@
 package app.farsnap.ui.common
 
 import android.app.Activity
+import android.view.WindowManager
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -21,16 +25,25 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerEventType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import app.farsnap.link.StreamStats
+import kotlinx.coroutines.delay
 
 /** Controls that float over a live camera image: dark translucent fill, white content. */
 val GlassColor = Color.Black.copy(alpha = 0.45f)
@@ -100,6 +113,72 @@ fun KeepScreenOn() {
     DisposableEffect(view) {
         view.keepScreenOn = true
         onDispose { view.keepScreenOn = false }
+    }
+}
+
+private const val DIM_AFTER_MS = 30_000L
+private const val DIM_BRIGHTNESS = 0.01f
+
+/**
+ * Camera phone on a tripod: after [DIM_AFTER_MS] without a touch the screen drops to minimum
+ * brightness behind a dark veil (saves battery and heat on long shoots; the screen stays on). A touch
+ * wakes it, and that touch is swallowed so a blind tap can't change a setting. [awake] keeps it bright,
+ * e.g. during a countdown that the people in the shot are watching.
+ */
+@Composable
+fun DimWhenIdle(enabled: Boolean, awake: Boolean, content: @Composable () -> Unit) {
+    var touches by remember { mutableIntStateOf(0) }
+    var dimmed by remember { mutableStateOf(false) }
+    LaunchedEffect(enabled, awake, touches) {
+        dimmed = false
+        if (!enabled || awake) return@LaunchedEffect
+        delay(DIM_AFTER_MS)
+        dimmed = true
+    }
+    WindowBrightness(if (dimmed) DIM_BRIGHTNESS else null)
+    Box(
+        Modifier.fillMaxSize().pointerInput(Unit) {
+            // Initial pass: see every touch before the controls do, without consuming it.
+            awaitPointerEventScope {
+                while (true) {
+                    if (awaitPointerEvent(PointerEventPass.Initial).type == PointerEventType.Press) touches++
+                }
+            }
+        },
+    ) {
+        content()
+        if (dimmed) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.85f))
+                    .pointerInput(Unit) {
+                        awaitEachGesture {
+                            awaitFirstDown().consume()
+                            dimmed = false
+                        }
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("Tap to wake", style = MaterialTheme.typography.labelLarge, color = Color.White.copy(alpha = 0.5f))
+            }
+        }
+    }
+}
+
+/** Overrides the window brightness (0..1) while shown; null = system brightness. */
+@Composable
+private fun WindowBrightness(level: Float?) {
+    val view = LocalView.current
+    if (view.isInEditMode) return
+    DisposableEffect(view, level) {
+        val window = (view.context as Activity).window
+        window.attributes = window.attributes.apply {
+            screenBrightness = level ?: WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+        }
+        onDispose {
+            window.attributes = window.attributes.apply { screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE }
+        }
     }
 }
 

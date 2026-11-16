@@ -22,7 +22,7 @@ Android phone hosts its own network + QR code that the iPhone scans and joins. B
 - [x] QR pairing: camera hosts Wi-Fi Direct group, shows QR (ssid/pass/hosts/port/code)
 - [x] QR scanner (ML Kit, offline) + join Wi-Fi Direct via system prompt
 - [x] `farsnap://pair` deep link (system camera opens app; `make pair` for emulator)
-- [ ] Verify phone ↔ phone Wi-Fi Direct join on two real devices
+- [~] Verify phone ↔ phone Wi-Fi Direct join on two real devices — Pixel 4 XL remote → Flip 5 camera passed (2026-11-16); `make p2p` automates the rest of the matrix (see todo-test.md)
 - [x] Remembered devices: token from QR pairing, HMAC challenge later; "Or reconnect" chips on the remote
 - [ ] Camera-side list of trusted remotes (view / revoke)
 - [x] Auto-reconnect after drop, phone call, or app backgrounded (2 s ping / 6 s watchdog, ~1 min of retries)
@@ -71,11 +71,11 @@ Pixel-camera style UI, identical on both phones (camera phone = source of truth,
 - [~] Audio recorded on camera phone (mic permission; silent without it) — built, needs device test
 
 ## 6. Media
-- [ ] Transfer captures to remote (chunked, sha256 verified, full quality)
-- [ ] Save on both phones (toggle per side)
+- [~] Transfer captures to remote (128 KiB MEDIA_CHUNKs, sha256 verified, full quality, queued + resent after a drop) — built, needs device test
+- [~] Save on: Both / Camera / Remote (settings, both phones; never "nowhere"; camera copy deleted only after a verified transfer) — built, needs device test
 - [~] Save to gallery (MediaStore, `Pictures/Farsnap`, `Movies/Farsnap`)
 - [ ] In-app gallery of the session's shots + share sheet
-- [ ] Transfer progress for videos
+- [~] Transfer progress for videos ("Receiving video 45%" pill on the remote; photos too) — built, needs device test
 
 ## 7. Hands-free
 - [ ] Voice trigger: say "cheese" (offline, on-device speech recognition)
@@ -88,10 +88,10 @@ Pixel-camera style UI, identical on both phones (camera phone = source of truth,
 - [ ] Never any Farsnap watermark
 
 ## 9. Session
-- [ ] Swap camera/remote roles mid-session, no re-pairing
-- [ ] Camera phone screen dim / keep awake while acting as camera
-- [ ] Camera-side status: battery, free storage shown on remote
-- [ ] Use cases surfaced on home (group photo, photo booth, baby/pet monitor)
+- [~] Swap camera/remote roles mid-session, no re-pairing (`swap` / `swap.request`, Wi-Fi Direct group kept up) — built, needs device test. Not over the `adb forward` dev link
+- [~] Camera phone screen: kept awake; dims after 30 s idle while a remote is connected, tap to wake, stays bright during a countdown; "Camera phone screen" setting (both phones) — built, needs device test
+- [~] Camera-side status: battery, charging, free storage pill on the remote, amber when ≤ 15 % or < 1 GB — built, needs device test
+- [~] Use cases surfaced on home (group photo, photo booth, baby/pet monitor) — built, needs device test
 
 ## 10. Polish
 - [x] Material 3 Expressive redesign (home, camera, remote)

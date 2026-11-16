@@ -153,3 +153,74 @@ Reset: `adb shell run-as app.farsnap rm shared_prefs/app.xml shared_prefs/permis
 - [x] Be the remote: one-item rationale (no "Optional" tag) → allow → QR scanner; "Or reconnect" chips unaffected
 - [ ] Remote "Not now": scanner hidden, "Allow camera to scan" button; reconnect chips still work
 - [ ] Rotation on the rationale keeps state (no double prompt)
+
+### Swap roles (no re-pairing)
+Needs two real phones paired over Wi-Fi Direct (the emulator's `adb forward` link can't connect back).
+- [ ] Swap button (⇄, next to Back) shows on both phones only while connected; hidden while recording or during a burst/interval run
+- [ ] Tap Swap on the remote: it becomes the camera ("Waiting for …", no QR sheet); the old camera becomes the remote ("Switching roles…") and shows the live view within a few seconds
+- [ ] Tap Swap on the camera: same result (it asks the remote, which drives the swap)
+- [ ] No Wi-Fi "Connect to device" prompt during the swap (the group stays up)
+- [ ] Swap back again: works, still no QR
+- [ ] After a swap, Back on either phone goes home (not to the old role's screen)
+- [ ] New camera's permissions not yet granted: rationale shows, the other phone keeps waiting, connects once allowed
+- [ ] Other phone never starts its camera (e.g. Go back on the rationale): remote shows "… didn't start its camera" after ~1 min
+- [ ] Remembered cameras after a swap: "Or reconnect" chip for the original camera still works later (Wi-Fi details kept)
+- [ ] Old camera's settings (zoom, timer…) don't carry over: the new camera starts fresh (expected)
+
+### Camera phone screen dim / keep awake
+- [ ] Camera screen never sleeps while open (paired or not)
+- [ ] Paired, no touches for 30 s: screen goes to minimum brightness with a dark veil, "Tap to wake"
+- [ ] A tap wakes it and doesn't press anything underneath
+- [ ] Remote-triggered self-timer wakes the camera screen for the countdown, dims again 30 s later
+- [ ] Settings → Camera phone screen → Stay bright (from either phone): never dims; Dim when idle brings it back
+- [ ] Not paired (QR showing) or remote dropped: never dims
+- [ ] Leaving the camera screen restores the normal brightness
+
+### Camera phone status on the remote
+- [ ] Remote shows a pill under the link status: battery icon + % and storage icon + free space (e.g. "82%  41 GB free")
+- [ ] Plugging in the camera phone switches to the charging icon within a few seconds
+- [ ] Battery ≤ 15 % and not charging: amber with the alert icon
+- [ ] Free space < 1 GB: amber (fill the phone or fake it with a big file)
+- [ ] Free space updates after shooting a video (within ~30 s)
+- [ ] Hidden while reconnecting
+
+### Use cases on home
+- [ ] "Made for" row between the role tiles and "How it works": Group photos, Photo booth, Baby or pet monitor
+- [ ] Scrolls sideways, cards share one height, readable in light and dark theme
+
+### Transfer to remote + Save on
+Probe: `scripts/link_probe.py 127.0.0.1 47820 CODE --frames 5 --transfer` (photo) or `… --transfer --video 5` (video):
+prints size, MB/s and "sha256 ok". Other probe checks now turn Save on remote off first.
+- [ ] Automated: `--transfer` → photo arrives, sha256 ok
+- [ ] Automated: `--transfer --video 5` → video arrives, sha256 ok; note MB/s over USB and over Wi-Fi Direct
+- [ ] Settings → Save on: Both / Camera / Remote, same on both phones; Both by default
+- [ ] Both: photo from the remote → "Saved on both phones"; it's in the remote's gallery under Pictures/Farsnap, same size and EXIF as the camera's
+- [ ] Remote's copy opens upright (EXIF orientation kept); front camera + mirror matches the camera's copy
+- [ ] Camera only: no transfer, remote says "Saved on the camera phone"
+- [ ] Remote only: photo lands on the remote, then disappears from the camera's gallery; camera's last-photo button goes away
+- [ ] Remote only with no remote connected: camera keeps every shot
+- [ ] Video: "Receiving video n%" pill counts up on the remote; lands in Movies/Farsnap and plays
+- [ ] Preview stays usable while a long video transfers (expect lower quality for a moment)
+- [ ] Burst 10 with Both: all 10 arrive in `Pictures/Farsnap/Burst_<date>/` on the remote, no snackbar per photo
+- [ ] Interval run: shots arrive as they're taken, into the run's folder
+- [ ] Link drop mid-video-transfer (walk away / kill Wi-Fi): no half file in the remote's gallery; after the reconnect the video arrives complete
+- [ ] Remote phone almost full: "Couldn't save a copy on this phone…"; camera keeps its copy even with Remote only
+- [ ] A different remote connecting doesn't get the previous remote's queued shots
+- [ ] Android 9 or lower remote (no storage permission): copy fails cleanly, camera keeps the shot
+
+### Phone ↔ phone Wi-Fi Direct (`make p2p`)
+Plug in both phones (unlocked, Wi-Fi on), run `make p2p`, tap Connect on the remote's prompt. First phone = camera;
+swap with `CAMERA=<serial> REMOTE=<serial> make p2p`. Prints PASS/FAIL, join time, addresses, stream stats and
+whether the remote kept its internet. Paste each result line here.
+- [x] Pixel 4 XL remote → Flip 5 camera, different home Wi-Fi networks (manual, 2026-11-16)
+- [ ] `make p2p`: Flip 5 camera → Pixel 4 XL remote (repeat of the above, now scripted; note join time + stream fps)
+- [ ] `make p2p` reversed: Pixel 4 XL camera → Flip 5 remote
+- [ ] Both phones with Wi-Fi on but not on any network
+- [ ] Both phones on the same home Wi-Fi (must still say "via Wi-Fi Direct", not "current network")
+- [ ] Remote on mobile data only: join works, remote internet still works afterwards
+- [ ] Decline the Connect prompt: remote log "join failed or declined", falls back to the current network (FAIL if none)
+- [ ] Second run without reinstall (`NO_INSTALL=1 make p2p`): no new prompt or a faster one (Android remembers the approval)
+- [ ] Remembered camera: back out on the remote, tap the "Or reconnect" chip → rejoins the group, no QR
+- [ ] Camera app restarted mid-session → remote rejoins the group and reconnects within ~5 s
+- [ ] Android 12 or lower phone as camera (Location permission path), if one is available
+

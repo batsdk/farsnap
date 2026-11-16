@@ -2,11 +2,13 @@
 """Minimal Farsnap remote speaking docs/PROTOCOL.md. Checks a camera end to end.
 
 usage: link_probe.py HOST PORT CODE [--frames N] [--shoot] [--pause] [--burst N] [--interval SEC:SHOTS]
-                     [--video SEC [--video-quality 2160p|1080p|720p] [--video-fps 30|60]]
-"""
-import argparse, json, socket, struct, sys, time, uuid
+                     [--video SEC [--video-quality 2160p|1080p|720p] [--video-fps 30|60]] [--transfer [--video SEC]]
 
-CONTROL, PREVIEW, PING, PONG = 0x01, 0x02, 0x04, 0x05
+Without --transfer the probe turns the camera's "Save on remote" off, so other checks don't wait on copies.
+"""
+import argparse, hashlib, json, socket, struct, sys, time, uuid
+
+CONTROL, PREVIEW, MEDIA, PING, PONG = 0x01, 0x02, 0x03, 0x04, 0x05
 
 
 def send(sock, ftype, payload):
@@ -48,6 +50,49 @@ def frames_during(s, seconds):
             send(s, PONG, b"")
     s.settimeout(10)
     return n
+
+
+def check_transfer(s, video_seconds=None):
+    """Shoots a photo (or records a video) and receives its full-quality copy, verifying offsets and sha256."""
+    send_json(s, {"t": "set", "saveOnRemote": True, "mode": "video" if video_seconds else "photo"})
+    frames_during(s, 1.5)
+    send_json(s, {"t": "capture.photo", "id": 7})
+    if video_seconds:
+        frames_during(s, video_seconds)
+        send_json(s, {"t": "capture.photo", "id": 8})
+    s.settimeout(1)
+    begin, digest, got, started, end = None, None, 0, None, time.time() + 120
+    while time.time() < end:
+        try:
+            ftype, payload = recv(s)
+        except socket.timeout:
+            continue
+        if ftype == PREVIEW:
+            send_json(s, {"t": "preview.ack", "seq": struct.unpack(">i", payload[:4])[0]})
+        elif ftype == PING:
+            send(s, PONG, b"")
+        elif ftype == MEDIA and begin:
+            tid, offset = struct.unpack(">iq", payload[:12])
+            if tid != begin["transferId"] or offset != got:
+                sys.exit(f"transfer FAILED: chunk {tid}@{offset}, expected {begin['transferId']}@{got}")
+            digest.update(payload[12:]); got += len(payload) - 12
+        elif ftype == CONTROL:
+            msg = json.loads(payload)
+            if msg["t"] == "media.begin":
+                begin, digest, got, started = msg, hashlib.sha256(), 0, time.time()
+                print("transfer: begin", {k: msg.get(k) for k in ("name", "kind", "mime", "size", "folder")})
+            elif msg["t"] == "media.end" and begin:
+                ok = got == begin["size"] and digest.hexdigest() == msg["sha256"]
+                send_json(s, {"t": "media.received", "transferId": msg["transferId"], "ok": ok})
+                dt = max(time.time() - started, 1e-3)
+                print(f"transfer: {got} bytes in {dt:.1f} s ({got / dt / 1e6:.1f} MB/s), sha256 {'ok' if ok else 'MISMATCH'}")
+                s.settimeout(10)
+                if not ok:
+                    sys.exit("transfer FAILED")
+                return
+            elif msg["t"] == "error":
+                sys.exit(f"transfer FAILED: {msg}")
+    sys.exit("transfer FAILED: nothing arrived in 2 min")
 
 
 def check_pause(s):
@@ -148,6 +193,7 @@ def main():
     ap.add_argument("--video", type=int, help="record N seconds in Video mode; count preview frames while recording")
     ap.add_argument("--video-quality", choices=["2160p", "1080p", "720p"], help="video size for --video")
     ap.add_argument("--video-fps", type=int, choices=[30, 60], help="frame rate for --video (60 only where offered)")
+    ap.add_argument("--transfer", action="store_true", help="shoot (or record with --video) and verify the copy sent to the remote")
     ap.add_argument("--state", action="store_true", help="print the camera's capabilities and exit")
     a = ap.parse_args()
 
@@ -159,6 +205,8 @@ def main():
     print("handshake:", reply)
     if reply.get("t") != "welcome":
         sys.exit(1)
+    if not a.transfer:
+        send_json(s, {"t": "set", "saveOnCamera": True, "saveOnRemote": False})
 
     if a.state:
         while True:
@@ -183,6 +231,9 @@ def main():
                 print(f"preview: {frames} frames, {frames/dt:.1f} fps, avg {size//frames//1024} KiB, rotation {rot}")
                 if a.pause:
                     check_pause(s)
+                if a.transfer:
+                    check_transfer(s, a.video)
+                    return
                 if a.video:
                     video_settings = {k: v for k, v in (("videoQuality", a.video_quality), ("videoFps", a.video_fps)) if v}
                     check_video(s, a.video, video_settings)

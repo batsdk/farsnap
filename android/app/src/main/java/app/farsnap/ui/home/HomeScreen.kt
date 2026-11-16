@@ -10,9 +10,11 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -21,11 +23,18 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Groups
+import androidx.compose.material.icons.rounded.Pets
+import androidx.compose.material.icons.rounded.PhotoCameraFront
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -37,6 +46,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -79,6 +89,10 @@ fun HomeScreen(onCamera: () -> Unit, onRemote: () -> Unit) {
                         body = stringResource(R.string.role_remote_body),
                         onClick = onRemote,
                     )
+
+                    Spacer(Modifier.height(40.dp))
+                    Text(stringResource(R.string.home_ideas_title), style = MaterialTheme.typography.titleMedium)
+                    UseCases(Modifier.padding(top = 12.dp))
 
                     Spacer(Modifier.height(40.dp))
                     Text(stringResource(R.string.home_how_title), style = MaterialTheme.typography.titleMedium)
@@ -162,6 +176,36 @@ private fun RoleTile(role: PhoneRole, title: String, body: String, onClick: () -
                     modifier = Modifier.padding(top = 4.dp),
                 )
             }
+        }
+    }
+}
+
+/** What people use two phones for; scrolls sideways so the roles stay the focus. */
+@Composable
+private fun UseCases(modifier: Modifier = Modifier) {
+    Row(
+        modifier.horizontalScroll(rememberScrollState()).height(IntrinsicSize.Max), // Cards share the tallest height.
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        UseCase(Icons.Rounded.Groups, stringResource(R.string.idea_group_title), stringResource(R.string.idea_group_body))
+        UseCase(Icons.Rounded.PhotoCameraFront, stringResource(R.string.idea_booth_title), stringResource(R.string.idea_booth_body))
+        UseCase(Icons.Rounded.Pets, stringResource(R.string.idea_monitor_title), stringResource(R.string.idea_monitor_body))
+    }
+}
+
+@Composable
+private fun UseCase(icon: ImageVector, title: String, body: String) {
+    val colors = MaterialTheme.colorScheme
+    Surface(shape = RoundedCornerShape(24.dp), color = colors.surfaceContainer, modifier = Modifier.width(220.dp).fillMaxHeight()) {
+        Column(Modifier.padding(20.dp)) {
+            Icon(icon, contentDescription = null, tint = colors.primary, modifier = Modifier.size(28.dp))
+            Text(title, style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 12.dp))
+            Text(
+                body,
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.onSurfaceVariant,
+                modifier = Modifier.padding(top = 4.dp),
+            )
         }
     }
 }

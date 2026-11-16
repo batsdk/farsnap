@@ -34,6 +34,27 @@ fun DataOutputStream.writeFrame(type: Int, payload: ByteArray) {
     flush()
 }
 
+/** Lowercase hex, as `media.end` carries the sha256. */
+fun ByteArray.toHex(): String = joinToString("") { "%02x".format(it) }
+
+/** MEDIA_CHUNK payload: transferId:4, offset:8, bytes. Part of a photo or video sent to the remote. */
+class MediaChunk(val transferId: Int, val offset: Long, val bytes: ByteArray) {
+    fun encode(): ByteArray = ByteBuffer.allocate(12 + bytes.size)
+        .putInt(transferId)
+        .putLong(offset)
+        .put(bytes)
+        .array()
+
+    companion object {
+        fun decode(payload: ByteArray): MediaChunk {
+            val buf = ByteBuffer.wrap(payload)
+            val id = buf.int
+            val offset = buf.long
+            return MediaChunk(id, offset, payload.copyOfRange(12, payload.size))
+        }
+    }
+}
+
 /** PREVIEW_FRAME payload: seq:4, rotation:2, JPEG bytes. */
 class PreviewFrame(val seq: Int, val rotation: Int, val jpeg: ByteArray) {
     fun encode(): ByteArray = ByteBuffer.allocate(6 + jpeg.size)

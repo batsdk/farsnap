@@ -84,6 +84,9 @@ data class SetSettings(
     val mirror: Boolean? = null,
     val grid: String? = null,
     val sound: Boolean? = null,
+    val dimScreen: Boolean? = null,
+    val saveOnCamera: Boolean? = null,
+    val saveOnRemote: Boolean? = null,
     val drive: String? = null,
     val burstCount: Int? = null,
     val intervalSec: Int? = null,
@@ -116,9 +119,50 @@ data class StreamStats(
     val label: String get() = "${minOf(width, height)}p"
 }
 
+/** Camera → remote: the camera phone's user asked to swap roles; the remote answers with [SwapRoles]. */
+@Serializable
+@SerialName("swap.request")
+data object SwapRequest : Control
+
+/**
+ * Remote → camera: "I'm becoming the camera". The camera turns into the remote and connects back to
+ * the address it sees this link on, at [port], with the one-time [code]. No QR, no re-pairing.
+ */
+@Serializable
+@SerialName("swap")
+data class SwapRoles(val code: String, val port: Int) : Control
+
 @Serializable
 @SerialName("capture.done")
 data class CaptureDone(val id: Int, val name: String) : Control
+
+/** Camera → remote: a saved photo or video follows as MEDIA_CHUNK frames. [folder] is the burst/interval album. */
+@Serializable
+@SerialName("media.begin")
+data class MediaBegin(
+    val transferId: Int,
+    val kind: String,
+    val mime: String,
+    val size: Long,
+    val name: String,
+    val id: Int = 0,
+    val folder: String? = null,
+) : Control
+
+/** Camera → remote: all chunks sent; [sha256] (hex) of the whole file. */
+@Serializable
+@SerialName("media.end")
+data class MediaEnd(val transferId: Int, val sha256: String) : Control
+
+/** Remote → camera: the file arrived intact and is saved ([ok]), or it didn't and the camera keeps its copy. */
+@Serializable
+@SerialName("media.received")
+data class MediaReceived(val transferId: Int, val ok: Boolean = true) : Control
+
+object MediaKind {
+    const val PHOTO = "photo"
+    const val VIDEO = "video"
+}
 
 @Serializable
 @SerialName("error")

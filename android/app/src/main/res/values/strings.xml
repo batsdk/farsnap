@@ -8,6 +8,13 @@
     <string name="home_step_1">Open Farsnap on both phones</string>
     <string name="home_step_2">Pick camera on one, remote on the other</string>
     <string name="home_step_3">Scan the QR code, no Wi-Fi or internet needed</string>
+    <string name="home_ideas_title">Made for</string>
+    <string name="idea_group_title">Group photos</string>
+    <string name="idea_group_body">Prop the camera up, step into the shot, and press the shutter on the remote. Everyone makes it in.</string>
+    <string name="idea_booth_title">Photo booth</string>
+    <string name="idea_booth_body">Set Drive to Burst or Interval and let the camera keep shooting while people pose.</string>
+    <string name="idea_monitor_title">Baby or pet monitor</string>
+    <string name="idea_monitor_body">Leave the camera phone in the room and watch live from the remote. Its screen dims on its own.</string>
     <string name="badge_offline">Works offline</string>
     <string name="badge_no_ads">No ads</string>
     <string name="badge_free">Free forever</string>

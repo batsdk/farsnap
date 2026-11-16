@@ -22,14 +22,20 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.BatteryAlert
+import androidx.compose.material.icons.rounded.BatteryChargingFull
+import androidx.compose.material.icons.rounded.BatteryFull
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.PhotoCamera
+import androidx.compose.material.icons.rounded.SdCard
 import androidx.compose.material.icons.rounded.SignalWifiStatusbarConnectedNoInternet4
+import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
@@ -69,8 +75,11 @@ import app.farsnap.R
 import app.farsnap.ui.common.GlassIconButton
 import app.farsnap.ui.common.KeepScreenOn
 import app.farsnap.ui.common.LightSystemBarIcons
+import app.farsnap.camera.CameraFormat
+import app.farsnap.link.CameraState
 import app.farsnap.link.KnownCamera
 import app.farsnap.link.Lens
+import app.farsnap.link.MediaKind
 import app.farsnap.ui.camera.CameraUi
 import app.farsnap.ui.common.GlassColor
 import app.farsnap.ui.common.StatusPill
@@ -82,10 +91,11 @@ import app.farsnap.ui.permissions.rememberPermissionGate
 
 /** [pairingLink] is a farsnap://pair link opened from outside (system camera, `make pair`). */
 @Composable
-fun RemoteScreen(onBack: () -> Unit, pairingLink: String? = null, vm: RemoteViewModel = viewModel()) {
+fun RemoteScreen(onBack: () -> Unit, onSwap: () -> Unit, pairingLink: String? = null, vm: RemoteViewModel = viewModel()) {
     val status by vm.status.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(Unit) { vm.events.collect { snackbar.showSnackbar(it) } }
+    LaunchedEffect(Unit) { vm.swapped.collect { onSwap() } }
     LaunchedEffect(pairingLink) { pairingLink?.let(vm::onScanned) }
     LightSystemBarIcons()
     KeepScreenOn()
@@ -272,6 +282,7 @@ private fun LiveView(vm: RemoteViewModel, peerName: String, reconnecting: Boolea
     val camera by vm.camera.collectAsStateWithLifecycle()
     val captures by vm.captures.collectAsStateWithLifecycle()
     val stream by vm.stream.collectAsStateWithLifecycle()
+    val transfer by vm.transfer.collectAsStateWithLifecycle()
     val flash = remember { Animatable(0f) }
     LaunchedEffect(captures) {
         if (captures > 0) {
@@ -289,8 +300,19 @@ private fun LiveView(vm: RemoteViewModel, peerName: String, reconnecting: Boolea
         status = {
             if (reconnecting) StatusPill("Reconnecting to $peerName…", live = true, dotColor = Color(0xFFFFCC00))
             else StatusPill(linkLabel(peerName, stream), live = true, dotColor = linkColor(stream))
+            if (!reconnecting) CameraHealth(camera, Modifier.padding(top = 8.dp))
+            transfer?.let {
+                val what = if (it.kind == MediaKind.VIDEO) "video" else "photo"
+                StatusPill("Receiving $what ${(it.fraction * 100).toInt()}%", Modifier.padding(top = 8.dp))
+            }
         },
         bottomStart = { GlassIconButton(Icons.Rounded.LinkOff, "Disconnect", vm::scanAgain, Modifier.size(56.dp)) },
+        topStart = {
+            if (!reconnecting && !camera.recording && !camera.sequenceRunning) {
+                Spacer(Modifier.width(8.dp))
+                GlassIconButton(Icons.Rounded.SwapHoriz, "Swap roles: make this phone the camera", vm::swapRoles)
+            }
+        },
     ) {
         Box(Modifier.fillMaxSize().background(Color.Black)) {
             frame?.let {
@@ -311,6 +333,43 @@ private fun LiveView(vm: RemoteViewModel, peerName: String, reconnecting: Boolea
         }
     }
 }
+
+/** Camera phone battery and free space, so nobody has to walk over to check. Amber when running low. */
+@Composable
+private fun CameraHealth(state: CameraState, modifier: Modifier = Modifier) {
+    if (state.battery < 0 && state.freeBytes < 0) return
+    val lowBattery = state.battery in 0..CameraFormat.LOW_BATTERY && !state.charging
+    val lowStorage = state.freeBytes in 0 until CameraFormat.LOW_STORAGE_BYTES
+    Surface(modifier = modifier, shape = CircleShape, color = GlassColor, contentColor = Color.White) {
+        Row(
+            Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (state.battery >= 0) {
+                val tint = if (lowBattery) Warning else Color.White
+                Icon(
+                    when {
+                        state.charging -> Icons.Rounded.BatteryChargingFull
+                        lowBattery -> Icons.Rounded.BatteryAlert
+                        else -> Icons.Rounded.BatteryFull
+                    },
+                    contentDescription = "Camera phone battery",
+                    tint = tint,
+                    modifier = Modifier.size(16.dp),
+                )
+                Text("${state.battery}%", style = MaterialTheme.typography.labelMedium, color = tint)
+            }
+            if (state.freeBytes >= 0) {
+                val tint = if (lowStorage) Warning else Color.White
+                Icon(Icons.Rounded.SdCard, contentDescription = "Camera phone storage", tint = tint, modifier = Modifier.size(16.dp))
+                Text(CameraFormat.storage(state.freeBytes) + " free", style = MaterialTheme.typography.labelMedium, color = tint)
+            }
+        }
+    }
+}
+
+private val Warning = Color(0xFFFFCC00)
 
 /** Dims the frozen last frame and explains why the preview isn't moving. */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)

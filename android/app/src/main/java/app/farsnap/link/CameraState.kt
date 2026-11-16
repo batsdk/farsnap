@@ -67,6 +67,18 @@ data class CameraState(
     val focusY: Float? = null,
     /** Camera app is in the background (phone call, another app); preview resumes on its own. */
     val paused: Boolean = false,
+    /** Where captures end up. At least one is always on; with no remote connected the camera keeps everything. */
+    val saveOnCamera: Boolean = true,
+    /** Send each photo and video to the remote at full quality (MEDIA_CHUNK, sha256 checked). */
+    val saveOnRemote: Boolean = true,
+    /** Camera phone's screen dims after a while without a touch, while a remote is connected. */
+    val dimScreen: Boolean = true,
+    // Camera phone health, shown on the remote so nobody has to walk over and check.
+    /** Battery percent; -1 = unknown. */
+    val battery: Int = -1,
+    val charging: Boolean = false,
+    /** Free space where photos and videos are saved; -1 = unknown. */
+    val freeBytes: Long = -1,
     // Pro controls (Camera2 interop). Only offered when the lens has the MANUAL_SENSOR capability.
     val manualSupported: Boolean = false,
     val manualExposure: Boolean = false,

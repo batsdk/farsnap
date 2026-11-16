@@ -109,6 +109,19 @@ Both sides send `PING` every 2 s and close the link after 6 s without receiving 
 minutes to notice a frozen or vanished peer). After a drop the remote reconnects on its own with the
 remembered token, rejoining the Wi-Fi Direct group first if it was lost, for about a minute.
 
+### Role swap
+Either phone can swap roles mid-session, with no QR and no re-pairing:
+```json
+← {"t":"swap.request"}                        (camera's user tapped Swap; the remote answers with swap)
+→ {"t":"swap","code":"731904","port":47820}   (remote's user tapped Swap, or answering swap.request)
+```
+After sending `swap` the remote closes the link and starts listening as a camera on `port`, accepting the
+one-time `code` like a QR code. The camera closes its link and server and connects, as a remote, to the
+address it saw the old link on (`code` pairing, so both sides get a fresh token). The Wi-Fi Direct group
+stays up through the swap: the host keeps hosting it whatever its new role, and the joined phone keeps its
+network request. The new remote retries for about a minute while the other phone starts its camera.
+Not offered while recording or during a burst/interval run.
+
 ### Capabilities (`caps`, sent in `welcome` and on camera switch)
 ```json
 {"lenses":["back","front"],"lens":"back","zoom":{"min":0.5,"max":10},"exposure":{"min":-2,"max":2,"step":0.33},
@@ -122,21 +135,34 @@ remembered token, rejoining the Wi-Fi Direct group first if it was lost, for abo
 | `preview` | `on` (bool). Remote app hidden → `false`: camera stops sending frames until `true` |
 | `capture.photo` | `id`. The shutter: uses the camera's current `timer` and `drive`. During a countdown it cancels the countdown; during a burst/interval run it stops the run. In `video` mode it starts/stops recording |
 | `video.start` / `video.stop` | `id` |
-| `set` | any of: `lens` (`back`/`front`), `mode` (`photo`/`video`/`night`/`portrait`), `torch` (video only), `zoom` (ratio), `exposure` (EV index), `flash` (`off`/`auto`/`on`), `timer` (0/3/10), `ratio` (`4:3`/`16:9`), `resolution` (`"WxH"` from `resolutions`), `videoQuality` (`2160p`/`1080p`/`720p` from `videoQualities`), `videoFps` (30/60 from `videoFpsOptions`; both ignored while recording), `hdr`, `mirror`, `grid` (`off`/`3x3`/`4x4`), `sound`, pro: `manualExposure`, `iso`, `shutterNs`, `wb` (`auto`/`daylight`/`cloudy`/`incandescent`/`fluorescent`), `manualFocus`, `focusDistance` (diopters, 0 = ∞), `drive` (`single`/`burst`/`interval`), `burstCount` (5/10/20), `intervalSec` (2/5/10/30/60), `intervalShots` (10/30/100, 0 = until stopped). Absent = unchanged; drive settings are ignored while a run is going |
+| `swap` | `code`, `port`. This phone becomes the camera (see Role swap) |
+| `set` | any of: `lens` (`back`/`front`), `mode` (`photo`/`video`/`night`/`portrait`), `torch` (video only), `zoom` (ratio), `exposure` (EV index), `flash` (`off`/`auto`/`on`), `timer` (0/3/10), `ratio` (`4:3`/`16:9`), `resolution` (`"WxH"` from `resolutions`), `videoQuality` (`2160p`/`1080p`/`720p` from `videoQualities`), `videoFps` (30/60 from `videoFpsOptions`; both ignored while recording), `hdr`, `mirror`, `grid` (`off`/`3x3`/`4x4`), `sound`, pro: `manualExposure`, `iso`, `shutterNs`, `wb` (`auto`/`daylight`/`cloudy`/`incandescent`/`fluorescent`), `manualFocus`, `focusDistance` (diopters, 0 = ∞), `saveOnCamera` / `saveOnRemote` (where shots are kept; a change that would turn both off is ignored), `dimScreen` (camera phone dims after 30 s without a touch while a remote is connected), `drive` (`single`/`burst`/`interval`), `burstCount` (5/10/20), `intervalSec` (2/5/10/30/60), `intervalShots` (10/30/100, 0 = until stopped). Absent = unchanged; drive settings are ignored while a run is going |
 | `focus` | `x`, `y` — 0..1 of the upright frame |
-| `save` | `onCamera` (bool), `onRemote` (bool) |
+| `media.received` | `transferId`, `ok` (bool, default true). See Media transfer |
 
 ### Camera → Remote
 | `t` | Fields |
 |-----|--------|
-| `state` | `camera`: full settings + capabilities (`zoomMin/Max`, `exposureMin/Max/Step`, `hasFlash`, `hasFront`), `countdown` (s left on self-timer), `focusX/Y` (ring position), `paused` (camera app in the background: call, other app), `capturing`, `recording` + `recordingSeconds`, `torch`, run progress (`sequenceRunning`, `sequenceTaken`, `sequenceTotal` (0 = open-ended), `nextShotIn`), supported `modes`, `resolutions`, `videoQualities` + `videoFpsOptions` (only what the lens records next to preview + analysis; 60 fps needs a fixed 60 fps camera range), `hasHdr`, and pro ranges (`manualSupported`, `isoMin/Max`, `shutterMinNs/MaxNs`, `focusMax`, `wbModes`). Pro settings apply only in Photo mode without HDR (`proAvailable`). Sent on connect and on every change; the remote renders its UI from it |
+| `state` | `camera`: full settings + capabilities (`zoomMin/Max`, `exposureMin/Max/Step`, `hasFlash`, `hasFront`), `countdown` (s left on self-timer), `focusX/Y` (ring position), `paused` (camera app in the background: call, other app), `capturing`, `recording` + `recordingSeconds`, `torch`, run progress (`sequenceRunning`, `sequenceTaken`, `sequenceTotal` (0 = open-ended), `nextShotIn`), supported `modes`, `resolutions`, `videoQualities` + `videoFpsOptions` (only what the lens records next to preview + analysis; 60 fps needs a fixed 60 fps camera range), `hasHdr`, and pro ranges (`manualSupported`, `isoMin/Max`, `shutterMinNs/MaxNs`, `focusMax`, `wbModes`), camera phone health (`battery` percent, `charging`, `freeBytes` where photos are saved; -1 = unknown). Pro settings apply only in Photo mode without HDR (`proAvailable`). Sent on connect and on every change; the remote renders its UI from it |
+| `swap.request` | — Camera's user asked to swap roles; the remote answers with `swap` |
 | `capture.done` | `id` (0 = local shutter), `name` — photo saved on Camera |
 | `stream` | `level` (0 = lowest), `levels`, `width`, `height` (current preview frame), `fps` (delivered), `rttMs` (frame sent → ack). About once a second |
-| `media.begin` | `transferId`, `kind` (`photo`/`video`), `mime`, `size`, `name`, `id` |
-| `media.end` | `transferId`, `sha256` |
+| `media.begin` | `transferId`, `kind` (`photo`/`video`), `mime`, `size`, `name`, `id` (capture request; 0 = local shutter), `folder` (burst/interval album, e.g. `Burst_20261116_101500`; absent for single shots) |
+| `media.end` | `transferId`, `sha256` (lowercase hex of the whole file) |
 | `error` | `id`, `code`, `message` |
 
-Remote sends `media.received` {`transferId`} after verifying the hash.
+### Media transfer (Save on remote)
+With `saveOnRemote` on, every saved photo and video goes to the remote byte for byte (full quality, EXIF kept):
+`media.begin`, then MEDIA_CHUNK frames of 128 KiB in order, then `media.end`. One file at a time; chunks
+interleave with preview frames and pings on the same link. The remote writes into a hidden gallery entry
+(`Pictures/Farsnap[/folder]`, `Movies/Farsnap`), checks size + sha256, publishes it and answers
+`media.received` {`transferId`, `ok`}. On `ok: false` (corrupt, no space, can't write) or no answer within
+60 s, the camera gives up on that file and keeps its own copy.
+
+Shots wait in a camera-side queue until confirmed: if the link drops, half-received files are deleted on the
+remote and resent from the start after the reconnect (new `transferId`). A different remote connecting
+clears the queue. With `saveOnCamera` off, the camera deletes its copy only after `ok: true`; with no remote
+connected, or after a failed transfer, it keeps everything.
 
 ## 6. Feature parity checklist (all free)
 

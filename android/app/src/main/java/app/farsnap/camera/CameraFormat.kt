@@ -92,4 +92,18 @@ object CameraFormat {
         val s = seconds % 60
         return if (h > 0) String.format(Locale.US, "%d:%02d:%02d", h, m, s) else String.format(Locale.US, "%d:%02d", m, s)
     }
+
+    /** Camera phone health turns amber at or below these (battery only when not charging). */
+    const val LOW_BATTERY = 15
+    const val LOW_STORAGE_BYTES = 1_000_000_000L
+
+    /** Free space: "850 MB", "4.2 GB", "112 GB" (decimal units, like the system's storage screen). */
+    fun storage(bytes: Long): String {
+        val gb = bytes / 1e9
+        return when {
+            gb >= 9.95 -> "${gb.roundToInt()} GB"
+            gb >= 1 -> String.format(Locale.US, "%.1f GB", gb)
+            else -> "${(bytes / 1e6).roundToInt()} MB"
+        }
+    }
 }

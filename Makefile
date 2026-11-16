@@ -9,10 +9,10 @@ SAMSUNG = $(shell for s in $$($(ADB) devices | awk 'NR>1 && $$2=="device" {print
 	[ "$$($(ADB) -s $$s shell getprop ro.product.manufacturer | tr -d '\r')" = samsung ] && echo $$s && break; done)
 EMULATOR = $(shell $(ADB) devices | awk 'NR>1 && $$2=="device" && $$1 ~ /^emulator-/ {print $$1; exit}')
 
-.PHONY: help build samsung camera emu emulator all link link-rev pair pair-rev relay slow test logs devices clean
+.PHONY: help build samsung camera emu emulator all link link-rev pair pair-rev p2p relay slow test logs devices clean
 
 help: ## Show commands
-	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  make %-10s %s\n", $$1, $$2}'
+	@grep -E '^[a-z0-9-]+:.*## ' $(MAKEFILE_LIST) | awk -F ':.*## ' '{printf "  make %-10s %s\n", $$1, $$2}'
 
 build: ## Build debug APK
 	@scripts/dev.sh build
@@ -64,6 +64,9 @@ pair-rev: ## Emulator = camera: send its QR link to the Samsung remote (after ma
 	[ -n "$$uri" ] || { echo "Open 'Be the camera' on the emulator first."; exit 1; }; \
 	dev=$$(echo "$$uri" | sed -E 's/host=[^&]*/host=127.0.0.1/; s/&(ssid|pass|sec)=[^&]*//g'); \
 	$(ADB) -s $(SAMSUNG) shell am start -S -n $(PKG)/.MainActivity -a android.intent.action.VIEW -d "'$$dev'" >/dev/null && echo "Samsung remote connecting to the emulator"
+
+p2p: ## Two USB phones, real Wi-Fi Direct QR join (CAMERA=… REMOTE=… to pick; NO_INSTALL=1 to skip install)
+	@scripts/p2p_check.sh
 
 relay: ## Throttling relay for adaptive-quality tests; then `make pair PORT=47821` and `make slow`
 	@python3 -I scripts/slow_relay.py --kbps $(or $(KBPS),600)

@@ -29,6 +29,7 @@ import javax.net.SocketFactory
 sealed interface Incoming {
     data class Message(val control: Control) : Incoming
     class Preview(val frame: PreviewFrame) : Incoming
+    class Media(val chunk: MediaChunk) : Incoming
 }
 
 /** One framed TCP connection to a peer. Safe to send from any coroutine. */
@@ -39,6 +40,9 @@ class LinkConnection(private val socket: Socket) : Closeable {
 
     /** Last time anything arrived; the watchdog closes the link after [DEAD_AFTER_MS] of silence. */
     @Volatile private var lastHeard = System.nanoTime()
+
+    /** The peer's IP as seen on this link; a role swap connects back to it. */
+    val peerAddress: String? get() = socket.inetAddress?.hostAddress
 
     init {
         socket.tcpNoDelay = true
@@ -61,6 +65,7 @@ class LinkConnection(private val socket: Socket) : Closeable {
             when (frame.type) {
                 FrameType.CONTROL -> decodeControl(frame.payload)?.let { emit(Incoming.Message(it)) }
                 FrameType.PREVIEW_FRAME -> emit(Incoming.Preview(PreviewFrame.decode(frame.payload)))
+                FrameType.MEDIA_CHUNK -> emit(Incoming.Media(MediaChunk.decode(frame.payload)))
                 FrameType.PING -> sendFrame(FrameType.PONG, ByteArray(0))
             }
         }

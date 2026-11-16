@@ -28,6 +28,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.QrCode2
+import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.WifiTethering
 import androidx.compose.material.icons.rounded.WifiTetheringOff
 import androidx.compose.material3.Button
@@ -40,6 +41,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -63,6 +65,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import app.farsnap.R
 import app.farsnap.ui.camera.CameraTheme
 import app.farsnap.ui.camera.CameraUi
+import app.farsnap.ui.common.DimWhenIdle
 import app.farsnap.ui.common.GlassIconButton
 import app.farsnap.ui.common.KeepScreenOn
 import app.farsnap.ui.common.LightSystemBarIcons
@@ -74,8 +77,9 @@ import app.farsnap.ui.permissions.PermissionRationale
 import app.farsnap.ui.permissions.rememberPermissionGate
 
 @Composable
-fun CameraScreen(onBack: () -> Unit, vm: CameraViewModel = viewModel()) {
+fun CameraScreen(onBack: () -> Unit, onSwap: () -> Unit, vm: CameraViewModel = viewModel()) {
     val context = LocalContext.current
+    LaunchedEffect(Unit) { vm.swapped.collect { onSwap() } }
     // Wi-Fi Direct and mic are optional: without them the QR works on a shared Wi-Fi and videos are silent.
     val permissions = rememberPermissionGate(CameraRoleNeeds, onSettled = vm::start)
     if (!permissions.settled) {
@@ -98,51 +102,59 @@ fun CameraScreen(onBack: () -> Unit, vm: CameraViewModel = viewModel()) {
     val camera by vm.camera.collectAsStateWithLifecycle()
     var sheetHidden by rememberSaveable { mutableStateOf(false) }
 
-    Box(Modifier.fillMaxSize()) {
-        CameraUi(
-            state = camera,
-            onSet = vm::apply,
-            onFocus = vm::focus,
-            onShutter = { vm.shutter() },
-            onBack = onBack,
-            status = {
-                val peer = pairing.peerName
-                val returning = pairing.reconnectingPeer
-                when {
-                    peer == null && returning != null -> StatusPill("Waiting for $returning…", live = true, dotColor = Color(0xFFFFCC00))
-                    peer != null -> StatusPill(
-                        linkLabel("Connected to $peer", pairing.stream),
-                        live = true,
-                        dotColor = linkColor(pairing.stream),
-                    )
-                    sheetHidden -> GlassIconButton(Icons.Rounded.QrCode2, "Show QR code", { sheetHidden = false })
-                }
-            },
-            bottomStart = {
-                pairing.lastPhoto?.let { uri ->
-                    GlassIconButton(Icons.Rounded.PhotoLibrary, "Open last photo", {
-                        context.startActivity(
-                            Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),
+    DimWhenIdle(enabled = camera.dimScreen && pairing.peerName != null, awake = camera.countdown > 0) {
+        Box(Modifier.fillMaxSize()) {
+            CameraUi(
+                state = camera,
+                onSet = vm::apply,
+                onFocus = vm::focus,
+                onShutter = { vm.shutter() },
+                onBack = onBack,
+                status = {
+                    val peer = pairing.peerName
+                    val returning = pairing.reconnectingPeer
+                    when {
+                        peer == null && returning != null -> StatusPill("Waiting for $returning…", live = true, dotColor = Color(0xFFFFCC00))
+                        peer != null -> StatusPill(
+                            linkLabel("Connected to $peer", pairing.stream),
+                            live = true,
+                            dotColor = linkColor(pairing.stream),
                         )
-                    }, Modifier.size(56.dp))
+                        sheetHidden -> GlassIconButton(Icons.Rounded.QrCode2, "Show QR code", { sheetHidden = false })
+                    }
+                },
+                bottomStart = {
+                    pairing.lastPhoto?.let { uri ->
+                        GlassIconButton(Icons.Rounded.PhotoLibrary, "Open last photo", {
+                            context.startActivity(
+                                Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),
+                            )
+                        }, Modifier.size(56.dp))
+                    }
+                },
+                topStart = {
+                    if (pairing.peerName != null && !camera.recording && !camera.sequenceRunning) {
+                        Spacer(Modifier.width(8.dp))
+                        GlassIconButton(Icons.Rounded.SwapHoriz, "Swap roles: make this phone the remote", vm::requestSwap)
+                    }
+                },
+            ) {
+                if (cameraGranted) {
+                    CameraPreview(vm)
+                } else {
+                    val blocked = permissions.isBlocked(Manifest.permission.CAMERA)
+                    PermissionMissing(blocked, onRequest = if (blocked) permissions::openSettings else permissions::request)
                 }
-            },
-        ) {
-            if (cameraGranted) {
-                CameraPreview(vm)
-            } else {
-                val blocked = permissions.isBlocked(Manifest.permission.CAMERA)
-                PermissionMissing(blocked, onRequest = if (blocked) permissions::openSettings else permissions::request)
             }
-        }
 
-        AnimatedVisibility(
-            visible = pairing.peerName == null && pairing.reconnectingPeer == null && !sheetHidden,
-            enter = slideInVertically { it } + fadeIn(),
-            exit = slideOutVertically { it } + fadeOut(),
-            modifier = Modifier.align(Alignment.BottomCenter),
-        ) {
-            CameraTheme { PairingSheet(pairing, onHide = { sheetHidden = true }) }
+            AnimatedVisibility(
+                visible = pairing.peerName == null && pairing.reconnectingPeer == null && !sheetHidden,
+                enter = slideInVertically { it } + fadeIn(),
+                exit = slideOutVertically { it } + fadeOut(),
+                modifier = Modifier.align(Alignment.BottomCenter),
+            ) {
+                CameraTheme { PairingSheet(pairing, onHide = { sheetHidden = true }) }
+            }
         }
     }
 }

@@ -266,6 +266,13 @@ class CameraEngine(
         }
         set.grid?.let { grid -> _state.update { it.copy(grid = grid) } }
         set.sound?.let { sound -> _state.update { it.copy(sound = sound) } }
+        set.dimScreen?.let { dim -> _state.update { it.copy(dimScreen = dim) } }
+        if (set.saveOnCamera != null || set.saveOnRemote != null) {
+            val onCamera = set.saveOnCamera ?: s.saveOnCamera
+            val onRemote = set.saveOnRemote ?: s.saveOnRemote
+            // Saving nowhere would lose every shot.
+            if (onCamera || onRemote) _state.update { it.copy(saveOnCamera = onCamera, saveOnRemote = onRemote) }
+        }
 
         val pro = set.manualExposure != null || set.iso != null || set.shutterNs != null ||
             set.wb != null || set.manualFocus != null || set.focusDistance != null
@@ -289,6 +296,10 @@ class CameraEngine(
 
     /** Camera screen left the foreground (call, other app): tell the remote why the preview stopped. */
     fun setPaused(paused: Boolean) = _state.update { it.copy(paused = paused) }
+
+    /** Battery and free storage, mirrored to the remote. */
+    fun setHealth(health: PhoneHealth) =
+        _state.update { it.copy(battery = health.battery, charging = health.charging, freeBytes = health.freeBytes) }
 
     /** Tap to focus; [x], [y] are 0..1 of the upright frame (same on both phones). Leaves manual focus. */
     fun focus(x: Float, y: Float) {
