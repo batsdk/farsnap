@@ -2,9 +2,6 @@ package app.farsnap.camera
 
 import android.Manifest
 import android.content.Intent
-import android.content.pm.PackageManager
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.view.PreviewView
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -43,7 +40,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -54,17 +50,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import app.farsnap.link.WifiDirectHost
+import app.farsnap.R
 import app.farsnap.ui.camera.CameraTheme
 import app.farsnap.ui.camera.CameraUi
 import app.farsnap.ui.common.GlassIconButton
@@ -73,22 +69,26 @@ import app.farsnap.ui.common.LightSystemBarIcons
 import app.farsnap.ui.common.StatusPill
 import app.farsnap.ui.common.linkColor
 import app.farsnap.ui.common.linkLabel
+import app.farsnap.ui.permissions.CameraRoleNeeds
+import app.farsnap.ui.permissions.PermissionRationale
+import app.farsnap.ui.permissions.rememberPermissionGate
 
 @Composable
 fun CameraScreen(onBack: () -> Unit, vm: CameraViewModel = viewModel()) {
     val context = LocalContext.current
-    fun granted(p: String) = ContextCompat.checkSelfPermission(context, p) == PackageManager.PERMISSION_GRANTED
-    var cameraGranted by remember { mutableStateOf(granted(Manifest.permission.CAMERA)) }
-    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-        cameraGranted = granted(Manifest.permission.CAMERA)
-        vm.start() // Wi-Fi Direct is optional; without it the QR still works on a shared Wi-Fi.
+    // Wi-Fi Direct and mic are optional: without them the QR works on a shared Wi-Fi and videos are silent.
+    val permissions = rememberPermissionGate(CameraRoleNeeds, onSettled = vm::start)
+    if (!permissions.settled) {
+        PermissionRationale(
+            permissions,
+            title = stringResource(R.string.perm_camera_title),
+            body = stringResource(R.string.perm_camera_body),
+            notNow = stringResource(R.string.perm_go_back),
+            onNotNow = onBack,
+        )
+        return
     }
-    LaunchedEffect(Unit) {
-        // Mic for video sound; without it videos record silently.
-        val needed = listOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO, WifiDirectHost.permission)
-            .filterNot(::granted)
-        if (needed.isEmpty()) vm.start() else launcher.launch(needed.toTypedArray())
-    }
+    val cameraGranted = permissions.isGranted(Manifest.permission.CAMERA)
     LightSystemBarIcons()
     KeepScreenOn()
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { vm.setPaused(true) }
@@ -131,7 +131,8 @@ fun CameraScreen(onBack: () -> Unit, vm: CameraViewModel = viewModel()) {
             if (cameraGranted) {
                 CameraPreview(vm)
             } else {
-                PermissionMissing { launcher.launch(arrayOf(Manifest.permission.CAMERA)) }
+                val blocked = permissions.isBlocked(Manifest.permission.CAMERA)
+                PermissionMissing(blocked, onRequest = if (blocked) permissions::openSettings else permissions::request)
             }
         }
 
@@ -232,7 +233,7 @@ private fun NetworkRow(state: PairingUiState) {
 }
 
 @Composable
-private fun PermissionMissing(onRequest: () -> Unit) {
+private fun PermissionMissing(blocked: Boolean, onRequest: () -> Unit) {
     Column(
         Modifier.fillMaxSize().padding(32.dp),
         verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
@@ -244,6 +245,8 @@ private fun PermissionMissing(onRequest: () -> Unit) {
             style = MaterialTheme.typography.titleMedium,
             textAlign = TextAlign.Center,
         )
-        Button(onClick = onRequest, modifier = Modifier.padding(top = 16.dp)) { Text("Allow camera") }
+        Button(onClick = onRequest, modifier = Modifier.padding(top = 16.dp)) {
+            Text(stringResource(if (blocked) R.string.perm_open_settings else R.string.perm_allow_camera))
+        }
     }
 }

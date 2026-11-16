@@ -95,7 +95,7 @@ Pixel-camera style UI, identical on both phones (camera phone = source of truth,
 
 ## 10. Polish
 - [x] Material 3 Expressive redesign (home, camera, remote)
-- [ ] Onboarding + permission rationale screens
+- [x] Onboarding (3-page intro, first launch only) + permission rationale before each role's system prompt, Settings path when denied for good
 - [ ] Adaptive launcher icon + themed icon
 - [ ] Tablet / foldable layouts
 - [ ] Localization

@@ -1,9 +1,6 @@
 package app.farsnap.remote
 
 import android.Manifest
-import android.content.pm.PackageManager
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
@@ -60,15 +57,15 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import app.farsnap.R
 import app.farsnap.ui.common.GlassIconButton
 import app.farsnap.ui.common.KeepScreenOn
 import app.farsnap.ui.common.LightSystemBarIcons
@@ -79,6 +76,9 @@ import app.farsnap.ui.common.GlassColor
 import app.farsnap.ui.common.StatusPill
 import app.farsnap.ui.common.linkColor
 import app.farsnap.ui.common.linkLabel
+import app.farsnap.ui.permissions.PermissionRationale
+import app.farsnap.ui.permissions.RemoteRoleNeeds
+import app.farsnap.ui.permissions.rememberPermissionGate
 
 /** [pairingLink] is a farsnap://pair link opened from outside (system camera, `make pair`). */
 @Composable
@@ -121,12 +121,19 @@ fun RemoteScreen(onBack: () -> Unit, pairingLink: String? = null, vm: RemoteView
 @Composable
 private fun ScanView(vm: RemoteViewModel) {
     val known by vm.known.collectAsStateWithLifecycle()
-    val context = LocalContext.current
-    var granted by remember {
-        mutableStateOf(ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
+    val permissions = rememberPermissionGate(RemoteRoleNeeds)
+    if (!permissions.settled) {
+        PermissionRationale(
+            permissions,
+            title = stringResource(R.string.perm_remote_title),
+            body = stringResource(R.string.perm_remote_body),
+            notNow = stringResource(R.string.perm_not_now),
+            onNotNow = permissions::dismiss,
+        )
+        return
     }
-    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted = it }
-    LaunchedEffect(Unit) { if (!granted) launcher.launch(Manifest.permission.CAMERA) }
+    val granted = permissions.isGranted(Manifest.permission.CAMERA)
+    val blocked = permissions.isBlocked(Manifest.permission.CAMERA)
     var notFarsnap by remember { mutableStateOf(false) }
 
     Box(Modifier.fillMaxSize()) {
@@ -154,8 +161,11 @@ private fun ScanView(vm: RemoteViewModel) {
                 modifier = Modifier.padding(top = 8.dp),
             )
             if (!granted) {
-                Button(onClick = { launcher.launch(Manifest.permission.CAMERA) }, modifier = Modifier.padding(top = 24.dp)) {
-                    Text("Allow camera to scan")
+                Button(
+                    onClick = if (blocked) permissions::openSettings else permissions::request,
+                    modifier = Modifier.padding(top = 24.dp),
+                ) {
+                    Text(stringResource(if (blocked) R.string.perm_open_settings else R.string.perm_allow_scan))
                 }
             }
             if (known.isNotEmpty()) RecentCameras(known, onConnect = vm::connectKnown, onForget = vm::forget)

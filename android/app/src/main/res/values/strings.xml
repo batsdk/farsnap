@@ -12,4 +12,37 @@
     <string name="badge_offline">Works offline</string>
     <string name="badge_no_ads">No ads</string>
     <string name="badge_free">Free forever</string>
+    <string name="onboarding_skip">Skip</string>
+    <string name="onboarding_next">Next</string>
+    <string name="onboarding_start">Get started</string>
+    <string name="onboarding_1_title">Two phones, one camera</string>
+    <string name="onboarding_1_body">Prop one phone up as the camera. Hold the other as a remote with a live view, and shoot from anywhere.</string>
+    <string name="onboarding_2_title">Pair with a QR code</string>
+    <string name="onboarding_2_body">The camera shows a code; the remote scans it. The phones connect directly, so no Wi-Fi network or internet is needed.</string>
+    <string name="onboarding_3_title">Private by design</string>
+    <string name="onboarding_3_body">No account, no ads, no uploads. Photos stay on your phone. Farsnap asks for each permission only when a role needs it.</string>
+
+    <string name="perm_continue">Continue</string>
+    <string name="perm_allow_camera">Allow camera</string>
+    <string name="perm_allow_scan">Allow camera to scan</string>
+    <string name="perm_open_settings">Open settings</string>
+    <string name="perm_not_now">Not now</string>
+    <string name="perm_go_back">Go back</string>
+    <string name="perm_optional">Optional</string>
+    <string name="perm_granted">Allowed</string>
+    <string name="perm_privacy">Nothing leaves your phones. Farsnap has no servers and never goes online.</string>
+    <string name="perm_blocked">Camera access was turned off. Open settings, tap Permissions, and allow Camera.</string>
+    <string name="perm_camera_title">Set up the camera phone</string>
+    <string name="perm_camera_body">Android will ask for a few permissions next. Here is what each one is for.</string>
+    <string name="perm_remote_title">Scan the camera\'s code</string>
+    <string name="perm_remote_body">The remote uses its camera once, to read the QR code on the camera phone.</string>
+    <string name="perm_camera">Camera</string>
+    <string name="perm_camera_why">Shows the live view and takes your photos and videos.</string>
+    <string name="perm_scan_why">Reads the QR code. Nothing is recorded or saved.</string>
+    <string name="perm_mic">Microphone</string>
+    <string name="perm_mic_why">Records sound with videos. Without it, videos are silent.</string>
+    <string name="perm_nearby">Nearby devices</string>
+    <string name="perm_nearby_why">Creates a direct Wi-Fi link for the remote, so no Wi-Fi network is needed.</string>
+    <string name="perm_location">Location</string>
+    <string name="perm_location_why">Android needs it to create a direct Wi-Fi link for the remote. Farsnap never reads your location.</string>
 </resources>

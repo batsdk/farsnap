@@ -139,3 +139,17 @@ A real phone as the remote gives far better fps than the emulator, which maxes o
   Pixel 4 XL 1080p60 → 1920×1080 59.4 fps, 720p60 → 59.9 fps; Flip 5 1080p/720p at 30 (60 not offered)
 - [x] Lens switch in Video at 60 fps: no crash, options follow the lens
 - [ ] 4K on a phone that can run it next to the live preview (neither test phone can)
+
+### Onboarding + permission rationale
+Reset: `adb shell run-as app.farsnap rm shared_prefs/app.xml shared_prefs/permissions.xml` + `adb shell pm revoke app.farsnap android.permission.CAMERA` (keeps remembered devices).
+- [x] First launch shows the 3-page intro (Skip / Next / Get started); later launches go straight home — Pixel 4 XL
+- [ ] Pairing link / `make camera` on a fresh install skips the intro
+- [x] Be the camera: rationale lists Camera, Microphone (optional), Nearby devices (optional) → Continue → system prompts — Pixel 4 XL (Android 13+ wording)
+- [ ] Android 12 or lower shows Location instead of Nearby devices
+- [x] All denied: camera screen opens with "Allow camera"; QR still shown
+- [x] Denied twice: rationale says camera access was turned off, button is "Open settings"; granting there and coming back shows the live preview
+- [x] Go back from the rationale returns home without prompting
+- [ ] Optional permissions asked once only: with camera allowed, re-entering skips the rationale
+- [x] Be the remote: one-item rationale (no "Optional" tag) → allow → QR scanner; "Or reconnect" chips unaffected
+- [ ] Remote "Not now": scanner hidden, "Allow camera to scan" button; reconnect chips still work
+- [ ] Rotation on the rationale keeps state (no double prompt)
