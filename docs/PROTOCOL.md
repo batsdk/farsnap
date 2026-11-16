@@ -17,11 +17,24 @@ Either platform can take either role.
 
 Two paths, tried in this order:
 
-1. **Same Wi-Fi** — Camera advertises Bonjour/NSD service `_farsnap._tcp` (TXT: `v=1`, `name=<device name>`, `id=<uuid>`). Remote browses and lists cameras.
+1. **Same Wi-Fi** — Camera advertises Bonjour/NSD service `_farsnap._tcp` (TXT: `v=1`, `name=<device name>`, `id=<uuid>`) while no remote is connected. Remote browses and lists cameras.
 2. **No router (QR pairing)** — one phone creates a hotspot, other joins via QR:
    - Android host: Wi-Fi Direct group (`WifiP2pManager.createGroup`), owner at `192.168.49.1`. Remotes join it as a plain WPA2 network.
    - iOS cannot create a hotspot programmatically. If iOS is involved, the **Android side always hosts**, whatever its role. iOS ↔ iOS falls back to Personal Hotspot (manual) or same Wi-Fi.
    - Joining: Android `WifiNetworkSpecifier` (API 29+) / `WifiManager` legacy; iOS `NEHotspotConfiguration`.
+3. **No router, no QR (Android ↔ Android)** — while no remote is connected, the Android Camera also answers
+   Wi-Fi Direct DNS-SD queries for `_farsnap._tcp` (instance = device name) with TXT
+   `v`, `id`, `name`, `port`, `host` (group owner address), `ssid`, `pass`. A remote that finds it joins the
+   group as in path 2. iOS can't do Wi-Fi Direct and never sees this.
+
+Without a QR, the remote still needs the camera's 6-digit `code`: the camera shows it under its QR and
+the user types it on the remote. A remote that already holds a token (§5) needs no code and connects to a
+remembered camera on its own as soon as it shows up. Prefer the shared Wi-Fi when a camera is found on
+both paths (no "connect to device" prompt).
+
+Security: the Wi-Fi Direct TXT record broadcasts the group passphrase to anyone in radio range while the
+camera is unpaired. Joining the group only reaches the Farsnap port, which still needs the code or a
+token; the camera waits 1 s after every wrong code, so guessing all 10^6 codes takes days.
 
 ## 3. QR / pairing URI
 

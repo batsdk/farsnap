@@ -24,6 +24,7 @@ import app.farsnap.link.LinkRejected
 import app.farsnap.link.MediaBegin
 import app.farsnap.link.MediaEnd
 import app.farsnap.link.MediaReceived
+import app.farsnap.link.NearbyCamera
 import app.farsnap.link.Mode
 import app.farsnap.link.PairingInfo
 import app.farsnap.link.PreviewAck
@@ -41,6 +42,8 @@ import app.farsnap.link.Welcome
 import app.farsnap.link.WifiDirectHost
 import app.farsnap.link.WifiJoin
 import app.farsnap.link.connectToCamera
+import app.farsnap.link.discoverCameras
+import app.farsnap.link.stopWifiDirectDiscovery
 import app.farsnap.link.joinWifi
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -82,6 +85,15 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     /** Cameras paired before; tap one to reconnect without scanning. */
     val known: StateFlow<List<KnownCamera>> = _known.asStateFlow()
 
+    private val _nearby = MutableStateFlow<List<NearbyCamera>>(emptyList())
+    /** Unpaired cameras advertising nearby (same Wi-Fi or Wi-Fi Direct); pick one and type its code. */
+    val nearby: StateFlow<List<NearbyCamera>> = _nearby.asStateFlow()
+    private var discovery: Job? = null
+    /** Everything discovery last reported; re-split into known/unknown when the remembered list changes. */
+    private var found: List<NearbyCamera> = emptyList()
+    /** Cameras already connected to from this screen: no auto-connect to them again (no loop on failure or Disconnect). */
+    private val autoConnected = mutableSetOf<String>()
+
     private val _preview = MutableStateFlow<ImageBitmap?>(null)
     val preview: StateFlow<ImageBitmap?> = _preview.asStateFlow()
 
@@ -122,6 +134,8 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     /** False while this app is in the background: no point streaming to a hidden screen. */
     @Volatile private var previewActive = true
 
+    private var leftoverRemoved = false
+
     init {
         // This phone was the camera a moment ago: connect back to the other phone, now the camera.
         RoleSwap.take()?.let { handoff ->
@@ -130,6 +144,20 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
             groupInfo = handoff.groupInfo
             handoff.target?.let { connect(it, swap = true) }
         }
+    }
+
+    /**
+     * This phone's own group, left over from being the camera when the app died, owns 192.168.49.1 like
+     * the camera's group does; remove it before connecting. Checked at connect time, since the
+     * permission it needs may only be granted after this screen opened.
+     */
+    private suspend fun removeLeftoverGroup() {
+        if (leftoverRemoved || group != null) return // A group from a role swap is the live link.
+        val ssid = trust.ownWifiDirectSsid() ?: return
+        val host = WifiDirectHost(getApplication())
+        if (!host.hasPermission()) return
+        leftoverRemoved = true
+        host.removeLeftover(ssid)
     }
 
     /** Accepts a scanned QR / opened link. Returns false if it isn't a Farsnap code. */
@@ -141,9 +169,40 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
 
     fun connectKnown(camera: KnownCamera) = connect(camera.pairingInfo())
 
+    /** [code] is the one on the camera's screen. */
+    fun connectNearby(camera: NearbyCamera, code: String) = connect(camera.pairingInfo(code), typedCode = true)
+
+    /**
+     * Looks for cameras while the scan screen is up. A remembered one connects on its own (once per
+     * visit to this screen); others are listed for [connectNearby]. [wifiDirect]: permission granted.
+     */
+    fun startDiscovery(wifiDirect: Boolean) {
+        discovery?.cancel()
+        discovery = viewModelScope.launch {
+            discoverCameras(getApplication(), Device.identity(getApplication()), wifiDirect).collect { cameras ->
+                found = cameras
+                val known = cameras.filter { trust.camera(it.id) != null }
+                _nearby.value = cameras - known.toSet()
+                val auto = known.firstOrNull { it.id !in autoConnected } ?: return@collect
+                if (_status.value != RemoteStatus.Scanning || session?.isActive == true) return@collect
+                autoConnected += auto.id
+                Log.i(TAG, "Remembered camera ${auto.name} nearby, connecting")
+                connect(auto.pairingInfo(code = ""))
+            }
+        }
+    }
+
+    fun stopDiscovery() {
+        discovery?.cancel()
+        discovery = null
+        found = emptyList()
+        _nearby.value = emptyList()
+    }
+
     fun forget(camera: KnownCamera) {
         trust.forgetCamera(camera.id)
         _known.value = trust.knownCameras()
+        _nearby.value = found.filter { trust.camera(it.id) == null } // A forgotten camera nearby is listed again.
     }
 
     /**
@@ -152,11 +211,13 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
      * works even after the camera app restarted with a new code.
      *
      * [swap]: the other phone is just starting its camera after a role swap, so the first connect is
-     * retried like a reconnect instead of failing at once.
+     * retried like a reconnect instead of failing at once. [typedCode]: the code was typed, not scanned.
      */
-    private fun connect(info: PairingInfo, swap: Boolean = false) {
+    private fun connect(info: PairingInfo, swap: Boolean = false, typedCode: Boolean = false) {
         if (session?.isActive == true) return
+        info.id?.let(autoConnected::add) // Disconnecting from it shouldn't trigger an auto-connect right back.
         session = viewModelScope.launch {
+            removeLeftoverGroup()
             var peerName: String? = null
             var attempts = 0
             try {
@@ -167,6 +228,9 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
                             joined?.release()
                             _status.value = peerName?.let(RemoteStatus::Reconnecting)
                                 ?: RemoteStatus.Connecting("Joining ${info.name ?: "camera"}…")
+                            // The scan screen's Nearby search would keep the radio busy during the join.
+                            stopDiscovery()
+                            stopWifiDirectDiscovery(getApplication())
                             // Declined or out of range: still try the addresses on the current network.
                             val joinStart = System.currentTimeMillis()
                             wifi = joinWifi(getApplication(), info.ssid, info.passphrase)
@@ -191,6 +255,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
                             when {
                                 e.reason != RejectReason.BAD_CODE -> "The camera refused to connect (${e.reason})."
                                 peerName != null || info.code.isEmpty() -> "The camera no longer recognizes this phone. Scan its QR code again."
+                                typedCode -> "That code didn't match. Check the code on the camera phone and try again."
                                 else -> "That QR code has expired. Scan the one on screen now."
                             },
                         )

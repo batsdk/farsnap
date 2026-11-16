@@ -40,8 +40,8 @@
     <string name="perm_blocked">Camera access was turned off. Open settings, tap Permissions, and allow Camera.</string>
     <string name="perm_camera_title">Set up the camera phone</string>
     <string name="perm_camera_body">Android will ask for a few permissions next. Here is what each one is for.</string>
-    <string name="perm_remote_title">Scan the camera\'s code</string>
-    <string name="perm_remote_body">The remote uses its camera once, to read the QR code on the camera phone.</string>
+    <string name="perm_remote_title">Find the camera phone</string>
+    <string name="perm_remote_body">The remote reads the QR code on the camera phone, or finds it nearby without one.</string>
     <string name="perm_camera">Camera</string>
     <string name="perm_camera_why">Shows the live view and takes your photos and videos.</string>
     <string name="perm_scan_why">Reads the QR code. Nothing is recorded or saved.</string>
@@ -50,5 +50,7 @@
     <string name="perm_nearby">Nearby devices</string>
     <string name="perm_nearby_why">Creates a direct Wi-Fi link for the remote, so no Wi-Fi network is needed.</string>
     <string name="perm_location">Location</string>
+    <string name="perm_nearby_find_why">Finds the camera phone nearby, so you can connect without scanning.</string>
+    <string name="perm_location_find_why">Android needs it to find the camera phone nearby over direct Wi-Fi. Farsnap never reads your location.</string>
     <string name="perm_location_why">Android needs it to create a direct Wi-Fi link for the remote. Farsnap never reads your location.</string>
 </resources>

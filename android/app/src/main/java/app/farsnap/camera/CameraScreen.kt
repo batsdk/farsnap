@@ -56,6 +56,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -224,7 +225,21 @@ private fun PairingSheet(state: PairingUiState, onHide: () -> Unit) {
                     }
                 }
             }
-            Spacer(Modifier.height(20.dp))
+            state.code?.let { code ->
+                Text(
+                    "Or pick this phone under Nearby and enter",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 16.dp),
+                )
+                Text(
+                    code.chunked(3).joinToString(" "),
+                    style = MaterialTheme.typography.headlineMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 2.sp,
+                )
+            }
+            Spacer(Modifier.height(16.dp))
             NetworkRow(state)
         }
     }

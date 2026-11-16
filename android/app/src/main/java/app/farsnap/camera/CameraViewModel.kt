@@ -21,9 +21,11 @@ import app.farsnap.link.Focus
 import app.farsnap.link.FrameType
 import app.farsnap.link.Hello
 import app.farsnap.link.Incoming
+import app.farsnap.link.LanAdvert
 import app.farsnap.link.Lens
 import app.farsnap.link.LinkConnection
 import app.farsnap.link.MediaReceived
+import app.farsnap.link.NearbyCamera
 import app.farsnap.link.PairingInfo
 import app.farsnap.link.PreviewAck
 import app.farsnap.link.PreviewControl
@@ -67,9 +69,13 @@ private const val PAIRING_FILE = "pairing-uri.txt"
 private const val RECONNECT_GRACE_MS = 60_000L
 /** Viewfinder-copy fallback (extension modes without ImageAnalysis): ~15 fps is plenty. */
 private const val PREVIEW_COPY_INTERVAL_MS = 66L
+/** Keeps the Wi-Fi Direct group owner listening for discovery (one listen lasts about two minutes). */
+private const val P2P_LISTEN_INTERVAL_MS = 90_000L
 
 data class PairingUiState(
     val qr: ImageBitmap? = null,
+    /** This session's pairing code, for remotes that found this phone nearby instead of scanning. */
+    val code: String? = null,
     /** Wi-Fi Direct network name, or null when only same-Wi-Fi pairing is possible. */
     val directNetwork: String? = null,
     val peerName: String? = null,
@@ -124,6 +130,8 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
     private val seq = AtomicInteger(0)
     private val quality = AdaptiveQuality()
     private var graceJob: Job? = null
+    private val lanAdvert = LanAdvert(app)
+    private var advertising: Job? = null
     /** Remote asked to stop the stream (its app is in the background). */
     @Volatile private var previewWanted = true
 
@@ -179,7 +187,8 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
             Log.i(TAG, "Pairing URI: $uri")
             // `make pair` reads this via `adb run-as` (debug builds only) to pair the emulator.
             File(getApplication<Application>().cacheDir, PAIRING_FILE).writeText(uri)
-            _pairing.update { it.copy(qr = qrCode(uri), directNetwork = group?.ssid) }
+            _pairing.update { it.copy(qr = qrCode(uri), code = code, directNetwork = group?.ssid) }
+            advertise(true)
             serve(socket)
         }
     }
@@ -194,6 +203,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
             }
             connection = conn
             peer = hello
+            advertise(false)
             Log.i(TAG, "Link up: ${hello.name} from ${conn.peerAddress}")
             if (hello.id != lastRemoteId) media.clear()
             lastRemoteId = hello.id
@@ -225,6 +235,32 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
                 peer = null
                 _pairing.update { it.copy(peerName = null, stream = null, reconnectingPeer = hello.name) }
                 waitForReturningPeer()
+                if (!socket.isClosed) advertise(true)
+            }
+        }
+    }
+
+    /**
+     * Lets remotes nearby find this phone without the QR: NSD on the current Wi-Fi, and Wi-Fi Direct
+     * service discovery with the group's credentials. Only while no remote is connected.
+     */
+    private fun advertise(on: Boolean) {
+        advertising?.cancel()
+        advertising = null
+        if (!on) {
+            lanAdvert.stop()
+            wifiDirect?.stopAdvertising()
+            return
+        }
+        val me = Device.identity(getApplication())
+        lanAdvert.start(me, DEFAULT_PORT)
+        val host = wifiDirect ?: return
+        val group = group ?: return
+        host.advertise(me.name, NearbyCamera.directTxt(me, DEFAULT_PORT, group))
+        advertising = viewModelScope.launch {
+            while (isActive) {
+                delay(P2P_LISTEN_INTERVAL_MS)
+                host.listen()
             }
         }
     }
@@ -393,6 +429,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         analysisExecutor.shutdown()
         connection?.close()
         server?.close()
+        lanAdvert.stop()
         wifiDirect?.stop()
         joinedWifi?.release()
         File(getApplication<Application>().cacheDir, PAIRING_FILE).delete() // Its code is dead now.

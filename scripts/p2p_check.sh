@@ -48,6 +48,8 @@ for s in "$CAMERA" "$REMOTE"; do
   "$ADB" -s "$s" shell am force-stop "$PKG"
   "$ADB" -s "$s" logcat -c
 done
+# A force-stopped camera never deletes its link, so the old one (with a dead code) would be read below.
+"$ADB" -s "$CAMERA" shell run-as "$PKG" rm -f cache/pairing-uri.txt
 
 echo; echo "Starting the camera…"
 "$ADB" -s "$CAMERA" shell am start -S -n "$PKG/.MainActivity" --es app.farsnap.route camera >/dev/null

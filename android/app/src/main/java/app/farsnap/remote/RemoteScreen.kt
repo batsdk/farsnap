@@ -25,6 +25,8 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.BatteryAlert
@@ -36,6 +38,9 @@ import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.SdCard
 import androidx.compose.material.icons.rounded.SignalWifiStatusbarConnectedNoInternet4
 import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material.icons.rounded.Wifi
+import androidx.compose.material.icons.rounded.WifiTethering
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Icon
@@ -45,6 +50,7 @@ import androidx.compose.material3.InputChipDefaults
 import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -52,6 +58,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -65,6 +72,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -80,6 +89,8 @@ import app.farsnap.link.CameraState
 import app.farsnap.link.KnownCamera
 import app.farsnap.link.Lens
 import app.farsnap.link.MediaKind
+import app.farsnap.link.NearbyCamera
+import app.farsnap.link.WifiDirectHost
 import app.farsnap.ui.camera.CameraUi
 import app.farsnap.ui.common.GlassColor
 import app.farsnap.ui.common.StatusPill
@@ -145,6 +156,13 @@ private fun ScanView(vm: RemoteViewModel) {
     val granted = permissions.isGranted(Manifest.permission.CAMERA)
     val blocked = permissions.isBlocked(Manifest.permission.CAMERA)
     var notFarsnap by remember { mutableStateOf(false) }
+    val nearby by vm.nearby.collectAsStateWithLifecycle()
+    var codeFor by remember { mutableStateOf<NearbyCamera?>(null) }
+    val wifiDirect = permissions.isGranted(WifiDirectHost.permission)
+    DisposableEffect(wifiDirect) {
+        vm.startDiscovery(wifiDirect)
+        onDispose { vm.stopDiscovery() }
+    }
 
     Box(Modifier.fillMaxSize()) {
         if (granted) {
@@ -163,8 +181,11 @@ private fun ScanView(vm: RemoteViewModel) {
                 textAlign = TextAlign.Center,
             )
             Text(
-                if (notFarsnap) "That's not a Farsnap code. Point at the code on the camera phone."
-                else "On the other phone, tap Be the camera.",
+                when {
+                    notFarsnap -> "That's not a Farsnap code. Point at the code on the camera phone."
+                    nearby.isNotEmpty() -> "Or pick the camera phone below."
+                    else -> "On the other phone, tap Be the camera."
+                },
                 style = MaterialTheme.typography.bodyLarge,
                 color = Color.White.copy(alpha = 0.8f),
                 textAlign = TextAlign.Center,
@@ -178,9 +199,78 @@ private fun ScanView(vm: RemoteViewModel) {
                     Text(stringResource(if (blocked) R.string.perm_open_settings else R.string.perm_allow_scan))
                 }
             }
+            if (nearby.isNotEmpty()) NearbyCameras(nearby, onPick = { codeFor = it })
             if (known.isNotEmpty()) RecentCameras(known, onConnect = vm::connectKnown, onForget = vm::forget)
         }
     }
+    codeFor?.let { camera ->
+        CodeDialog(camera.name, onDismiss = { codeFor = null }, onConnect = { code ->
+            codeFor = null
+            vm.connectNearby(camera, code)
+        })
+    }
+}
+
+/** Cameras advertising nearby that this phone hasn't paired with yet; picking one asks for its code. */
+@Composable
+private fun NearbyCameras(cameras: List<NearbyCamera>, onPick: (NearbyCamera) -> Unit) {
+    Column(Modifier.padding(top = 28.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Text("Nearby", style = MaterialTheme.typography.labelLarge, color = Color.White.copy(alpha = 0.7f))
+        Row(
+            Modifier.padding(top = 8.dp).horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            cameras.forEach { camera ->
+                InputChip(
+                    selected = false,
+                    onClick = { onPick(camera) },
+                    label = { Text(camera.name) },
+                    leadingIcon = {
+                        Icon(
+                            if (camera.lanHosts.isNotEmpty()) Icons.Rounded.Wifi else Icons.Rounded.WifiTethering,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    },
+                    colors = InputChipDefaults.inputChipColors(
+                        containerColor = GlassColor,
+                        labelColor = Color.White,
+                        leadingIconColor = Color.White,
+                    ),
+                    border = null,
+                    shape = CircleShape,
+                    modifier = Modifier.height(44.dp),
+                )
+            }
+        }
+    }
+}
+
+/** The 6-digit code from the camera's pairing sheet stands in for the QR. */
+@Composable
+private fun CodeDialog(cameraName: String, onDismiss: () -> Unit, onConnect: (String) -> Unit) {
+    var code by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Connect to $cameraName") },
+        text = {
+            Column {
+                Text("Enter the code shown under the QR code on the camera phone.")
+                OutlinedTextField(
+                    value = code,
+                    onValueChange = { new -> code = new.filter(Char::isDigit).take(6) },
+                    singleLine = true,
+                    placeholder = { Text("000 000") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword, imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { if (code.length == 6) onConnect(code) }),
+                    textStyle = MaterialTheme.typography.headlineSmall,
+                    modifier = Modifier.padding(top = 16.dp).fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = { TextButton(onClick = { onConnect(code) }, enabled = code.length == 6) { Text("Connect") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
 }
 
 /** Cameras paired before: one tap reconnects, no QR needed. */

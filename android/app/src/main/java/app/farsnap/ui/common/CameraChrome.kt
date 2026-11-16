@@ -1,6 +1,7 @@
 package app.farsnap.ui.common
 
 import android.app.Activity
+import android.view.View
 import android.view.WindowManager
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -44,6 +45,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import app.farsnap.link.StreamStats
 import kotlinx.coroutines.delay
+import java.util.WeakHashMap
 
 /** Controls that float over a live camera image: dark translucent fill, white content. */
 val GlassColor = Color.Black.copy(alpha = 0.45f)
@@ -87,22 +89,57 @@ private fun PulsingDot(color: Color) {
     Box(Modifier.size(8.dp).graphicsLayer { this.alpha = alpha.value }.background(color, CircleShape))
 }
 
+/**
+ * Counts the screens asking for a window effect, so it's undone only when the last one leaves. On a
+ * role swap the new screen arrives before the old one is disposed; a plain on/off would let the old
+ * screen's cleanup undo the new screen's setting.
+ */
+private class WindowEffect(private val on: (View) -> Unit, private val off: (View) -> Unit) {
+    private val holders = WeakHashMap<View, Int>()
+
+    fun hold(view: View) {
+        val n = holders[view] ?: 0
+        if (n == 0) on(view)
+        holders[view] = n + 1
+    }
+
+    fun release(view: View) {
+        val n = (holders[view] ?: return) - 1
+        if (n > 0) {
+            holders[view] = n
+        } else {
+            holders.remove(view)
+            off(view)
+        }
+    }
+}
+
+private var barsBefore = true to true
+
+private val lightBarIcons = WindowEffect(
+    on = { view ->
+        val controller = WindowCompat.getInsetsController((view.context as Activity).window, view)
+        barsBefore = controller.isAppearanceLightStatusBars to controller.isAppearanceLightNavigationBars
+        controller.isAppearanceLightStatusBars = false
+        controller.isAppearanceLightNavigationBars = false
+    },
+    off = { view ->
+        val controller = WindowCompat.getInsetsController((view.context as Activity).window, view)
+        controller.isAppearanceLightStatusBars = barsBefore.first
+        controller.isAppearanceLightNavigationBars = barsBefore.second
+    },
+)
+
+private val screenOn = WindowEffect(on = { it.keepScreenOn = true }, off = { it.keepScreenOn = false })
+
 /** Camera screens are always dark, so force light status/navigation bar icons while shown. */
 @Composable
 fun LightSystemBarIcons() {
     val view = LocalView.current
     if (view.isInEditMode) return
     DisposableEffect(view) {
-        val window = (view.context as Activity).window
-        val controller = WindowCompat.getInsetsController(window, view)
-        val status = controller.isAppearanceLightStatusBars
-        val nav = controller.isAppearanceLightNavigationBars
-        controller.isAppearanceLightStatusBars = false
-        controller.isAppearanceLightNavigationBars = false
-        onDispose {
-            controller.isAppearanceLightStatusBars = status
-            controller.isAppearanceLightNavigationBars = nav
-        }
+        lightBarIcons.hold(view)
+        onDispose { lightBarIcons.release(view) }
     }
 }
 
@@ -111,8 +148,8 @@ fun LightSystemBarIcons() {
 fun KeepScreenOn() {
     val view = LocalView.current
     DisposableEffect(view) {
-        view.keepScreenOn = true
-        onDispose { view.keepScreenOn = false }
+        screenOn.hold(view)
+        onDispose { screenOn.release(view) }
     }
 }
 

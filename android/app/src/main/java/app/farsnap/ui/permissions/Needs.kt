@@ -23,7 +23,15 @@ val CameraRoleNeeds = listOf(
     },
 )
 
-/** The remote only needs the camera to scan the QR; remembered cameras reconnect without it. */
+/**
+ * The remote uses the camera to scan the QR, and Wi-Fi Direct to find cameras nearby without it.
+ * Both optional: remembered cameras and cameras on the same Wi-Fi need neither.
+ */
 val RemoteRoleNeeds = listOf(
     PermissionNeed(Manifest.permission.CAMERA, Icons.Rounded.QrCodeScanner, R.string.perm_camera, R.string.perm_scan_why),
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        PermissionNeed(WifiDirectHost.permission, Icons.Rounded.WifiTethering, R.string.perm_nearby, R.string.perm_nearby_find_why)
+    } else {
+        PermissionNeed(WifiDirectHost.permission, Icons.Rounded.LocationOn, R.string.perm_location, R.string.perm_location_find_why)
+    },
 )

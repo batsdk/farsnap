@@ -109,6 +109,11 @@ data class Identity(val name: String, val id: String)
 
 private const val HANDSHAKE_TIMEOUT_MS = 10_000L
 private const val CONNECT_TIMEOUT_MS = 3_000
+/**
+ * Pause after a wrong code before accepting the next remote. Nearby remotes can now type the code
+ * (no QR), so this keeps guessing all 10^6 codes to days instead of minutes.
+ */
+private const val BAD_CODE_DELAY_MS = 1_000L
 
 class LinkRejected(val reason: String) : IOException("Rejected: $reason")
 
@@ -147,6 +152,7 @@ suspend fun acceptRemote(server: ServerSocket, code: String, me: Identity, trust
             }
             conn.send(Reject(RejectReason.BAD_CODE))
             conn.close()
+            delay(BAD_CODE_DELAY_MS)
         } catch (_: TimeoutCancellationException) {
             conn.close() // silent peer; keep listening
         } catch (_: IOException) {

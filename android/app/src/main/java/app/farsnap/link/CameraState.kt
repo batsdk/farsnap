@@ -44,7 +44,8 @@ data class CameraState(
     /** Save front-camera photos mirrored (as seen in the viewfinder). */
     val mirror: Boolean = true,
     val grid: String = Grid.OFF,
-    val sound: Boolean = true,
+    /** Off by default: silent shooting (where the law allows it). */
+    val sound: Boolean = false,
     /** Seconds left on the self-timer; 0 when idle. */
     val countdown: Int = 0,
     /** A photo is being taken (Night can take a few seconds: hold still). */
@@ -70,7 +71,7 @@ data class CameraState(
     /** Where captures end up. At least one is always on; with no remote connected the camera keeps everything. */
     val saveOnCamera: Boolean = true,
     /** Send each photo and video to the remote at full quality (MEDIA_CHUNK, sha256 checked). */
-    val saveOnRemote: Boolean = true,
+    val saveOnRemote: Boolean = false,
     /** Camera phone's screen dims after a while without a touch, while a remote is connected. */
     val dimScreen: Boolean = true,
     // Camera phone health, shown on the remote so nobody has to walk over and check.

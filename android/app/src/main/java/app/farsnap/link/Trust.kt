@@ -61,6 +61,9 @@ class TrustStore(context: Context) {
     fun trustRemote(id: String, name: String, token: String) =
         write(KEY_REMOTES, LinkJson.encodeToString(remotesSerializer, remotes().filterNot { it.id == id } + TrustedRemote(id, name, token)))
 
+    /** This phone's own Wi-Fi Direct network name, if it has hosted one. */
+    fun ownWifiDirectSsid(): String? = prefs.getString(KEY_SSID, null)
+
     /** Same Wi-Fi Direct network every session, so remembered remotes can rejoin it. */
     fun wifiDirectCredentials(): Pair<String, String> {
         val ssid = prefs.getString(KEY_SSID, null)

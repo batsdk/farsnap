@@ -8,6 +8,7 @@ import android.net.wifi.p2p.WifiP2pConfig
 import android.net.wifi.p2p.WifiP2pGroup
 import android.net.wifi.p2p.WifiP2pInfo
 import android.net.wifi.p2p.WifiP2pManager
+import android.net.wifi.p2p.nsd.WifiP2pDnsSdServiceInfo
 import android.os.Build
 import android.util.Log
 import androidx.core.content.ContextCompat
@@ -28,6 +29,7 @@ class WifiDirectHost(private val context: Context) {
 
     private val manager: WifiP2pManager? = context.getSystemService(WifiP2pManager::class.java)
     private var channel: WifiP2pManager.Channel? = null
+    private var advert: WifiP2pDnsSdServiceInfo? = null
 
     fun hasPermission(): Boolean = ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
 
@@ -41,7 +43,15 @@ class WifiDirectHost(private val context: Context) {
         val ch = m.initialize(context, context.mainLooper, null) ?: return null
         channel = ch
         return try {
-            awaitAction { m.removeGroup(ch, it) } // Leftover group from a previous session.
+            // The system keeps the group up when the app dies. Reuse it if it's ours: remotes still on it
+            // then reconnect at once instead of rejoining a fresh group (~20 s).
+            val leftover = awaitGroup(m, ch)
+            if (leftover != null && leftover.isGroupOwner && leftover.networkName == ssid && leftover.passphrase == passphrase) {
+                val owner = awaitConnectionInfo(m, ch)?.groupOwnerAddress?.hostAddress ?: FALLBACK_OWNER_ADDRESS
+                Log.i(TAG, "Reusing Wi-Fi Direct group $ssid")
+                return Group(ssid, passphrase, owner)
+            }
+            awaitAction { m.removeGroup(ch, it) } // Someone else's group, or old credentials.
             val created = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val config = WifiP2pConfig.Builder()
                     .setNetworkName(ssid)
@@ -68,7 +78,73 @@ class WifiDirectHost(private val context: Context) {
         }
     }
 
+    /**
+     * Answers Wi-Fi Direct service discovery with [txt] (docs/PROTOCOL.md §2), so remotes nearby find
+     * this camera without a QR. Only while no remote is connected: the record carries the passphrase.
+     */
+    fun advertise(name: String, txt: Map<String, String>) {
+        val m = manager ?: return
+        val ch = channel ?: return
+        if (advert != null) return
+        val info = WifiP2pDnsSdServiceInfo.newInstance(name, SERVICE_TYPE, txt)
+        advert = info
+        try {
+            m.addLocalService(ch, info, logFailure("Wi-Fi Direct advertise"))
+        } catch (e: SecurityException) {
+            Log.w(TAG, "Wi-Fi Direct advertise not allowed", e)
+            advert = null
+            return
+        }
+        listen()
+    }
+
+    /**
+     * A group owner only answers service queries while it's listening, which a peer discovery turns on
+     * for about two minutes. Called again periodically while [advertise] is on.
+     */
+    fun listen() {
+        val ch = channel ?: return
+        if (advert == null) return
+        try {
+            manager?.discoverPeers(ch, logFailure("Wi-Fi Direct listen"))
+        } catch (e: SecurityException) {
+            Log.w(TAG, "Wi-Fi Direct listen not allowed", e)
+        }
+    }
+
+    fun stopAdvertising() {
+        val info = advert ?: return
+        advert = null
+        val ch = channel ?: return
+        runCatching {
+            manager?.removeLocalService(ch, info, null)
+            manager?.stopPeerDiscovery(ch, null)
+        }
+    }
+
+    /**
+     * Removes this phone's own group if it outlived the camera screen (app killed while it was the
+     * camera). As a remote it would clash with the other camera's group: both own 192.168.49.1.
+     */
+    suspend fun removeLeftover(ssid: String) {
+        val m = manager ?: return
+        if (!hasPermission()) return
+        val ch = m.initialize(context, context.mainLooper, null) ?: return
+        try {
+            val group = awaitGroup(m, ch)
+            if (group != null && group.isGroupOwner && group.networkName == ssid) {
+                Log.i(TAG, "Removing leftover Wi-Fi Direct group $ssid")
+                awaitAction { m.removeGroup(ch, it) }
+            }
+        } catch (e: SecurityException) {
+            Log.w(TAG, "Wi-Fi Direct not allowed", e)
+        } finally {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) ch.close()
+        }
+    }
+
     fun stop() {
+        stopAdvertising()
         val ch = channel ?: return
         manager?.removeGroup(ch, null)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) ch.close()
