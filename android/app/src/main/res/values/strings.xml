@@ -1,6 +1,5 @@
 <resources>
     <string name="app_name">Farsnap</string>
-    <string name="home_tagline">Two phones. One camera. Shoot from anywhere.</string>
     <string name="role_camera_title">Be the camera</string>
     <string name="role_camera_body">Prop this phone up. It shows a QR code for the remote.</string>
     <string name="role_remote_title">Be the remote</string>
@@ -8,7 +7,7 @@
     <string name="home_how_title">How it works</string>
     <string name="home_step_1">Open Farsnap on both phones</string>
     <string name="home_step_2">Pick camera on one, remote on the other</string>
-    <string name="home_step_3">Scan the QR code. No Wi-Fi or internet needed.</string>
+    <string name="home_step_3">Scan the QR code, no Wi-Fi or internet needed</string>
     <string name="badge_offline">Works offline</string>
     <string name="badge_no_ads">No ads</string>
     <string name="badge_free">Free forever</string>

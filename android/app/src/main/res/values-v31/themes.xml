@@ -1,0 +1,6 @@
+<resources>
+    <!-- Splash matches the icon's graphite, so the icon sits on it without a visible tile. -->
+    <style name="Theme.Farsnap" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowSplashScreenBackground">#FF141415</item>
+    </style>
+</resources>

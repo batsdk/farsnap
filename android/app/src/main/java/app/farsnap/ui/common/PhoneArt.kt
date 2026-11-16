@@ -1,0 +1,288 @@
+package app.farsnap.ui.common
+
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.dp
+import app.farsnap.ui.theme.FarsnapTheme
+import kotlinx.coroutines.delay
+
+/** What the two-phone drawing shows: shooting, pairing by QR, or the private link. */
+enum class PairArt { Shoot, Pair, Private }
+
+enum class PhoneRole { Camera, Remote }
+
+// Phones are hardware, so they keep their own colors in both themes.
+private val Body = Color(0xFF1C1C1E)
+private val Edge = Color.White.copy(alpha = 0.12f)
+private val Ui = Color(0xFF0E0E0F)
+private val Paper = Color(0xFFF5F5F4)
+private val Sky = listOf(Color(0xFF5FA8E0), Color(0xFFA9D4F0), Color(0xFFFDE3C2))
+private val Sun = Color(0xFFFFE59A)
+private val HillFar = Color(0xFF8DBA86)
+private val HillNear = Color(0xFF5E9658)
+private val Figure = Color(0xFF2B3530)
+
+/** The camera phone propped up on the left, the remote with its live view on the right. */
+@Composable
+fun PhonePair(art: PairArt, modifier: Modifier = Modifier) {
+    val link = MaterialTheme.colorScheme.primary
+    val surface = MaterialTheme.colorScheme.surface
+    val shadow = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
+    Canvas(modifier.aspectRatio(300f / 220f)) {
+        val u = size.width / 300f
+        drawOval(shadow, Offset(44 * u, 198 * u), Size(96 * u, 10 * u))
+        drawOval(shadow, Offset(172 * u, 202 * u), Size(84 * u, 8 * u))
+
+        phone(Rect(Offset(44 * u, 22 * u), Size(92 * u, 180 * u)), -6f, u) {
+            if (art == PairArt.Pair) qr(it) else scene(it)
+        }
+        phone(Rect(Offset(172 * u, 40 * u), Size(84 * u, 166 * u)), 4f, u) {
+            remoteScreen(it, u, showsQr = art == PairArt.Pair)
+        }
+
+        val arc = Path().apply {
+            moveTo(118 * u, 40 * u)
+            quadraticTo(156 * u, 4 * u, 200 * u, 52 * u)
+        }
+        val dash = PathEffect.dashPathEffect(floatArrayOf(6 * u, 6 * u))
+        drawPath(arc, link, style = Stroke(2 * u, cap = StrokeCap.Round, pathEffect = dash))
+        // Midpoint of the arc: the link itself is what stays private.
+        if (art == PairArt.Private) lock(Offset(157.5f * u, 25 * u), u, link, surface)
+    }
+}
+
+/** A small phone for a role tile: the camera shows the scene, the remote its live view. */
+@Composable
+fun PhoneGlyph(role: PhoneRole, modifier: Modifier = Modifier) {
+    Canvas(modifier.size(40.dp, 64.dp)) {
+        val u = size.width / 84f
+        phone(Rect(Offset.Zero, size), 0f, u) {
+            if (role == PhoneRole.Camera) scene(it) else remoteScreen(it, u, showsQr = false)
+        }
+    }
+}
+
+private fun Rect.at(x: Float, y: Float) = Offset(left + width * x, top + height * y)
+
+private fun DrawScope.phone(r: Rect, angle: Float, u: Float, screen: DrawScope.(Rect) -> Unit) {
+    rotate(angle, Offset(r.center.x, r.bottom)) {
+        val corner = CornerRadius(14 * u)
+        drawRoundRect(Body, r.topLeft, r.size, corner)
+        drawRoundRect(Edge, r.topLeft, r.size, corner, style = Stroke(1 * u))
+        val s = r.deflate(4 * u)
+        clipPath(Path().apply { addRoundRect(RoundRect(s, CornerRadius(10 * u))) }) { screen(s) }
+    }
+}
+
+/** The shot: someone standing in front of hills at sunset. */
+private fun DrawScope.scene(r: Rect) {
+    drawRect(Brush.verticalGradient(Sky, r.top, r.top + r.height * 0.7f), r.topLeft, r.size)
+    drawCircle(Sun, r.width * 0.14f, r.at(0.66f, 0.6f))
+    val far = Path().apply {
+        moveTo(r.left, r.top + r.height * 0.66f)
+        quadraticTo(r.at(0.35f, 0.56f).x, r.at(0.35f, 0.56f).y, r.at(0.7f, 0.68f).x, r.at(0.7f, 0.68f).y)
+        quadraticTo(r.at(0.85f, 0.72f).x, r.at(0.85f, 0.72f).y, r.right, r.top + r.height * 0.66f)
+        lineTo(r.right, r.bottom)
+        lineTo(r.left, r.bottom)
+        close()
+    }
+    drawPath(far, HillFar)
+    val near = Path().apply {
+        moveTo(r.left, r.top + r.height * 0.78f)
+        quadraticTo(r.at(0.55f, 0.72f).x, r.at(0.55f, 0.72f).y, r.right, r.top + r.height * 0.8f)
+        lineTo(r.right, r.bottom)
+        lineTo(r.left, r.bottom)
+        close()
+    }
+    drawPath(near, HillNear)
+    val feet = r.at(0.32f, 0.8f)
+    val h = r.height * 0.16f
+    drawRoundRect(Figure, Offset(feet.x - h * 0.18f, feet.y - h * 0.72f), Size(h * 0.36f, h * 0.72f), CornerRadius(h * 0.18f))
+    drawCircle(Figure, h * 0.14f, Offset(feet.x, feet.y - h * 0.88f))
+}
+
+private fun DrawScope.qr(r: Rect) {
+    drawRect(Paper, r.topLeft, r.size)
+    val n = 13
+    val side = r.width * 0.72f
+    val m = side / n
+    val o = Offset(r.center.x - side / 2, r.center.y - side / 2)
+    for (y in 0 until n) for (x in 0 until n) {
+        val inFinder = (x < 4 && y < 4) || (x > n - 5 && y < 4) || (x < 4 && y > n - 5)
+        if (!inFinder && (x * 7 + y * 11 + x * y) % 3 == 0) {
+            drawRect(Ui, Offset(o.x + x * m, o.y + y * m), Size(m, m))
+        }
+    }
+    listOf(Offset(0f, 0f), Offset((n - 3) * m, 0f), Offset(0f, (n - 3) * m)).forEach {
+        val c = o + it
+        drawRect(Ui, c + Offset(m * 0.35f, m * 0.35f), Size(m * 2.3f, m * 2.3f), style = Stroke(m * 0.7f))
+        drawRect(Ui, c + Offset(m, m), Size(m, m))
+    }
+}
+
+/** The remote app: live view in viewfinder brackets, shutter below. */
+private fun DrawScope.remoteScreen(r: Rect, u: Float, showsQr: Boolean) {
+    drawRect(Ui, r.topLeft, r.size)
+    val view = Rect(r.left, r.top + r.height * 0.12f, r.right, r.top + r.height * 0.74f)
+    if (showsQr) qr(view) else scene(view)
+    // Dark on the white code, light on the scene.
+    brackets(view.deflate(6 * u), 8 * u, 1.5f * u, if (showsQr) Ui else Color.White.copy(alpha = 0.9f))
+    val shutter = r.at(0.5f, 0.87f)
+    drawCircle(Color.White, 9 * u, shutter, style = Stroke(2 * u))
+    drawCircle(Color.White, 6 * u, shutter)
+}
+
+/** Viewfinder corner marks, Farsnap's one recurring detail. */
+private fun DrawScope.brackets(r: Rect, arm: Float, width: Float, color: Color) {
+    val stroke = Stroke(width, cap = StrokeCap.Round)
+    listOf(
+        Triple(r.topLeft, 1f, 1f),
+        Triple(r.topRight, -1f, 1f),
+        Triple(r.bottomLeft, 1f, -1f),
+        Triple(r.bottomRight, -1f, -1f),
+    ).forEach { (p, dx, dy) ->
+        val corner = Path().apply {
+            moveTo(p.x + dx * arm, p.y)
+            lineTo(p.x, p.y)
+            lineTo(p.x, p.y + dy * arm)
+        }
+        drawPath(corner, color, style = stroke)
+    }
+}
+
+private fun DrawScope.lock(c: Offset, u: Float, ink: Color, surface: Color) {
+    drawCircle(surface, 11 * u, c)
+    drawCircle(ink, 11 * u, c, style = Stroke(1.5f * u))
+    drawArc(ink, 180f, 180f, false, Offset(c.x - 3.5f * u, c.y - 6 * u), Size(7 * u, 10 * u), style = Stroke(1.5f * u))
+    drawRoundRect(ink, Offset(c.x - 5 * u, c.y - 1 * u), Size(10 * u, 7 * u), CornerRadius(1.5f * u))
+}
+
+private val Haze = Color(0xFFA8C9C4)
+private val HillMid = Color(0xFF7FB074)
+private val Grass = Color(0xFF4F8A4B)
+private val Tripod = Color(0xFF2A2F33)
+private val Cloud = Color.White.copy(alpha = 0.85f)
+private val Jacket = Color(0xFFE0663F)
+private val Skin = Color(0xFF6B4A3A)
+private val Trousers = Color(0xFF2F3A44)
+
+// The scene has its own light, so the amber is fixed rather than the theme's.
+val Amber = Color(0xFFF5A524)
+private val AmberInk = Color(0xFFD97F06)
+
+/**
+ * Home hero: on a sunny afternoon a phone on a tripod frames someone on a hill, who holds the remote.
+ * The viewfinder brackets lock onto them once, like focus confirming.
+ */
+@Composable
+fun DayScene(modifier: Modifier = Modifier) {
+    val lock = remember { Animatable(0f) }
+    LaunchedEffect(Unit) {
+        delay(300)
+        lock.animateTo(1f, tween(600, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)))
+    }
+    Canvas(modifier) {
+        val w = size.width
+        val h = size.height
+        val u = w / 360f
+        val horizon = h * 0.66f
+
+        drawRect(Brush.verticalGradient(Sky, 0f, horizon))
+        val sun = Offset(w * 0.8f, h * 0.2f)
+        drawCircle(Brush.radialGradient(listOf(Sun.copy(alpha = 0.6f), Sun.copy(alpha = 0f)), sun, 110 * u), 110 * u, sun)
+        drawCircle(Color(0xFFFFF4CF), 24 * u, sun)
+        cloud(Offset(w * 0.84f, h * 0.3f), u)
+        cloud(Offset(w * 0.18f, h * 0.5f), u * 0.7f)
+
+        val far = Path().apply {
+            moveTo(0f, horizon - 10 * u)
+            cubicTo(w * 0.25f, horizon - 40 * u, w * 0.45f, horizon - 4 * u, w * 0.6f, horizon - 14 * u)
+            cubicTo(w * 0.75f, horizon - 24 * u, w * 0.9f, horizon - 2 * u, w, horizon - 12 * u)
+            lineTo(w, h)
+            lineTo(0f, h)
+            close()
+        }
+        drawPath(far, Haze)
+        val mid = Path().apply {
+            moveTo(0f, horizon + 18 * u)
+            cubicTo(w * 0.3f, horizon - 6 * u, w * 0.55f, horizon + 30 * u, w, horizon + 8 * u)
+            lineTo(w, h)
+            lineTo(0f, h)
+            close()
+        }
+        drawPath(mid, HillMid)
+        val near = Path().apply {
+            moveTo(0f, h * 0.86f)
+            cubicTo(w * 0.35f, h * 0.84f, w * 0.5f, h * 0.745f, w * 0.68f, h * 0.745f)
+            cubicTo(w * 0.82f, h * 0.745f, w * 0.92f, h * 0.8f, w, h * 0.8f)
+            lineTo(w, h)
+            lineTo(0f, h)
+            close()
+        }
+        drawPath(near, Grass)
+
+        // The subject, holding the remote.
+        val feet = Offset(w * 0.68f, h * 0.748f)
+        drawRoundRect(Trousers, Offset(feet.x - 5 * u, feet.y - 14 * u), Size(10 * u, 14 * u), CornerRadius(2 * u))
+        drawRoundRect(Jacket, Offset(feet.x - 6.5f * u, feet.y - 31 * u), Size(13 * u, 19 * u), CornerRadius(5 * u))
+        drawCircle(Skin, 6.5f * u, Offset(feet.x, feet.y - 38 * u))
+        val remote = Offset(feet.x + 7 * u, feet.y - 27 * u)
+        drawRoundRect(Ui, remote, Size(5 * u, 8 * u), CornerRadius(1 * u))
+
+        val t = lock.value
+        val target = Rect(feet.x - 18 * u, feet.y - 54 * u, feet.x + 20 * u, feet.y + 6 * u)
+        brackets(target.inflate(28 * u * (1 - t)), 9 * u, 2.5f * u, AmberInk.copy(alpha = t))
+
+        // The camera phone on its tripod, seen from behind: its screen shows the shot.
+        val head = Offset(w * 0.22f, h * 0.82f)
+        listOf(-0.09f, 0f, 0.08f).forEach { dx ->
+            drawLine(Tripod, head, Offset(head.x + w * dx, h + 4 * u), 3 * u, StrokeCap.Round)
+        }
+        val cam = Rect(Offset(head.x - 40 * u, head.y - 48 * u), Size(80 * u, 42 * u))
+        drawLine(Tripod, head, Offset(head.x, cam.bottom), 4 * u)
+        phone(cam, -3f, u * 0.7f) { scene(it) }
+
+        val arc = Path().apply {
+            moveTo(cam.right - 4 * u, cam.top)
+            quadraticTo((cam.right + remote.x) / 2, cam.top - 70 * u, remote.x + 2 * u, remote.y - 4 * u)
+        }
+        val dash = PathEffect.dashPathEffect(floatArrayOf(5 * u, 5 * u))
+        drawPath(arc, Color.White.copy(alpha = 0.95f * t), style = Stroke(2 * u, cap = StrokeCap.Round, pathEffect = dash))
+    }
+}
+
+private fun DrawScope.cloud(c: Offset, u: Float) {
+    drawRoundRect(Cloud, Offset(c.x - 34 * u, c.y - 6 * u), Size(68 * u, 14 * u), CornerRadius(7 * u))
+    drawCircle(Cloud, 13 * u, Offset(c.x - 8 * u, c.y - 6 * u))
+    drawCircle(Cloud, 9 * u, Offset(c.x + 12 * u, c.y - 4 * u))
+}
+
+@Preview(showBackground = true, widthDp = 320)
+@Composable
+private fun PhonePairPreview() {
+    FarsnapTheme { PhonePair(PairArt.Private) }
+}

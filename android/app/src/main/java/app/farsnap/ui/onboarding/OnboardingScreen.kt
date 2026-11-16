@@ -2,7 +2,9 @@ package app.farsnap.ui.onboarding
 
 import android.content.Context
 import androidx.annotation.StringRes
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,42 +15,32 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.PhotoCamera
-import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material3.Button
-import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialShapes
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.core.content.edit
-import androidx.graphics.shapes.RoundedPolygon
 import app.farsnap.R
+import app.farsnap.ui.common.PairArt
+import app.farsnap.ui.common.PhonePair
 import app.farsnap.ui.theme.FarsnapTheme
 import kotlinx.coroutines.launch
 
@@ -61,13 +53,12 @@ object Onboarding {
     fun markDone(context: Context) = prefs(context).edit { putBoolean("onboarded", true) }
 }
 
-private class Page(val icon: ImageVector, val shape: RoundedPolygon, @StringRes val title: Int, @StringRes val body: Int)
+private class Page(val art: PairArt, @StringRes val title: Int, @StringRes val body: Int)
 
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 private val pages = listOf(
-    Page(Icons.Rounded.PhotoCamera, MaterialShapes.Cookie9Sided, R.string.onboarding_1_title, R.string.onboarding_1_body),
-    Page(Icons.Rounded.QrCodeScanner, MaterialShapes.Clover4Leaf, R.string.onboarding_2_title, R.string.onboarding_2_body),
-    Page(Icons.Rounded.Lock, MaterialShapes.Sunny, R.string.onboarding_3_title, R.string.onboarding_3_body),
+    Page(PairArt.Shoot, R.string.onboarding_1_title, R.string.onboarding_1_body),
+    Page(PairArt.Pair, R.string.onboarding_2_title, R.string.onboarding_2_body),
+    Page(PairArt.Private, R.string.onboarding_3_title, R.string.onboarding_3_body),
 )
 
 @Composable
@@ -85,7 +76,7 @@ fun OnboardingScreen(onDone: () -> Unit) {
                     Text(stringResource(R.string.onboarding_skip))
                 }
             }
-            HorizontalPager(pager, Modifier.weight(1f)) { PageContent(pages[it], accent(it)) }
+            HorizontalPager(pager, Modifier.weight(1f)) { PageContent(pages[it]) }
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -101,50 +92,37 @@ fun OnboardingScreen(onDone: () -> Unit) {
 }
 
 @Composable
-private fun accent(page: Int): Pair<Color, Color> = with(MaterialTheme.colorScheme) {
-    when (page) {
-        0 -> primaryContainer to onPrimaryContainer
-        1 -> tertiaryContainer to onTertiaryContainer
-        else -> secondaryContainer to onSecondaryContainer
-    }
-}
-
-@OptIn(ExperimentalMaterial3ExpressiveApi::class)
-@Composable
-private fun PageContent(page: Page, accent: Pair<Color, Color>) {
+private fun PageContent(page: Page) {
     Column(
-        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 32.dp),
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp),
         verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Surface(shape = page.shape.toShape(), color = accent.first, contentColor = accent.second, modifier = Modifier.size(160.dp)) {
-            Box(contentAlignment = Alignment.Center) { Icon(page.icon, contentDescription = null, modifier = Modifier.size(72.dp)) }
-        }
+        PhonePair(page.art, Modifier.widthIn(max = 320.dp).fillMaxWidth().align(Alignment.CenterHorizontally))
         Spacer(Modifier.height(40.dp))
         Text(
             stringResource(page.title),
             style = MaterialTheme.typography.headlineMedium,
-            fontWeight = FontWeight.SemiBold,
-            textAlign = TextAlign.Center,
+            fontWeight = FontWeight.Medium,
         )
         Text(
             stringResource(page.body),
             style = MaterialTheme.typography.bodyLarge,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            textAlign = TextAlign.Center,
             modifier = Modifier.padding(top = 12.dp),
         )
     }
 }
 
+private val Ease = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
+
 @Composable
 private fun Dots(count: Int, current: Int) {
-    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         repeat(count) { i ->
-            val width by animateDpAsState(if (i == current) 24.dp else 8.dp, label = "dot")
+            val width by animateDpAsState(if (i == current) 24.dp else 8.dp, tween(300, easing = Ease), label = "dot")
             Surface(
                 shape = CircleShape,
-                color = if (i == current) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest,
+                color = if (i == current) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
                 modifier = Modifier.height(8.dp).width(width),
             ) {}
         }
