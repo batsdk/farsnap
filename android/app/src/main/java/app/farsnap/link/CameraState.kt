@@ -32,6 +32,13 @@ data class CameraState(
     val resolution: String? = null,
     /** Photo sizes for the current ratio, largest first ("WxH"). */
     val resolutions: List<String> = emptyList(),
+    /** Video size, one of [videoQualities]. */
+    val videoQuality: String = VideoQuality.FHD,
+    /** Video sizes this lens records, largest first. */
+    val videoQualities: List<String> = listOf(VideoQuality.FHD),
+    val videoFps: Int = 30,
+    /** [30] or [30, 60]; 60 only where the lens can run it. */
+    val videoFpsOptions: List<Int> = listOf(30),
     val hdr: Boolean = false,
     val hasHdr: Boolean = false,
     /** Save front-camera photos mirrored (as seen in the viewfinder). */
@@ -115,6 +122,17 @@ object Mode {
     const val PORTRAIT = "portrait"
     // Coming next: TIMELAPSE (video).
 }
+
+/** Video sizes offered; all 16:9 so every screen frames the shot alike. */
+object VideoQuality {
+    const val UHD = "2160p"
+    const val FHD = "1080p"
+    const val HD = "720p"
+    /** Largest first. */
+    val all = listOf(UHD, FHD, HD)
+}
+
+val VideoFpsOptions = listOf(30, 60)
 
 object WhiteBalance {
     const val AUTO = "auto"

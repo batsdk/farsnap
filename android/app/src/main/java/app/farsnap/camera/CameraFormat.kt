@@ -1,5 +1,6 @@
 package app.farsnap.camera
 
+import app.farsnap.link.VideoQuality
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.exp
@@ -40,6 +41,16 @@ object CameraFormat {
         val mp = d.pixels / 1_000_000.0
         return if (mp >= 9.95) "${mp.roundToInt()} MP" else String.format(Locale.US, "%.1f MP", mp)
     }
+
+    /** [current] if [available] has it, else the next smaller size (the largest if none is smaller). */
+    fun closestVideoQuality(current: String, available: List<String>): String {
+        if (current in available) return current
+        val rank = VideoQuality.all.indexOf(current)
+        return available.firstOrNull { VideoQuality.all.indexOf(it) > rank } ?: available.first()
+    }
+
+    /** "4K", "1080p", "720p". */
+    fun videoQuality(quality: String): String = if (quality == VideoQuality.UHD) "4K" else quality
 
     /** Photographer-style shutter label: "1/60", "1/4000", "0.5s". */
     fun shutter(ns: Long): String {

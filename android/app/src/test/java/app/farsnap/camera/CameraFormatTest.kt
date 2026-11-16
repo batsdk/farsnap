@@ -5,6 +5,7 @@ import app.farsnap.link.CameraState
 import app.farsnap.link.Drive
 import app.farsnap.link.Mode
 import app.farsnap.link.Ratio
+import app.farsnap.link.VideoQuality
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -87,5 +88,15 @@ class CameraFormatTest {
         val video = CameraState(mode = Mode.VIDEO, ratio = Ratio.R4_3, drive = Drive.INTERVAL)
         assertEquals("Video is always 16:9", Ratio.R16_9, video.effectiveRatio)
         assertEquals("Shutter records; no drive", Drive.SINGLE, video.effectiveDrive)
+    }
+
+    @Test
+    fun videoQualityKeepsOrStepsDown() {
+        val noUhd = listOf(VideoQuality.FHD, VideoQuality.HD)
+        assertEquals(VideoQuality.HD, CameraFormat.closestVideoQuality(VideoQuality.HD, noUhd))
+        assertEquals("4K not here: next smaller", VideoQuality.FHD, CameraFormat.closestVideoQuality(VideoQuality.UHD, noUhd))
+        assertEquals("Nothing smaller: largest", VideoQuality.UHD, CameraFormat.closestVideoQuality(VideoQuality.HD, listOf(VideoQuality.UHD)))
+        assertEquals("4K", CameraFormat.videoQuality(VideoQuality.UHD))
+        assertEquals("720p", CameraFormat.videoQuality(VideoQuality.HD))
     }
 }

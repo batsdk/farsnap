@@ -2,6 +2,7 @@
 """Minimal Farsnap remote speaking docs/PROTOCOL.md. Checks a camera end to end.
 
 usage: link_probe.py HOST PORT CODE [--frames N] [--shoot] [--pause] [--burst N] [--interval SEC:SHOTS]
+                     [--video SEC [--video-quality 2160p|1080p|720p] [--video-fps 30|60]]
 """
 import argparse, json, socket, struct, sys, time, uuid
 
@@ -59,13 +60,14 @@ def check_pause(s):
         sys.exit("pause check FAILED")
 
 
-def check_video(s, seconds):
+def check_video(s, seconds, video_settings):
     """Video mode: start recording, count preview frames while it records, stop, expect capture.done."""
-    send_json(s, {"t": "set", "mode": "video"})
+    send_json(s, {"t": "set", "mode": "video", **video_settings})
     frames_during(s, 2.5)  # rebind to the video use case
     send_json(s, {"t": "capture.photo", "id": 7})
     s.settimeout(0.3)
     frames, recording_seen, saved, start = 0, False, False, time.time()
+    settled = None
     stopped_at = None
     while time.time() - start < seconds + 15:
         if recording_seen and stopped_at is None and time.time() - start > seconds:
@@ -85,6 +87,7 @@ def check_video(s, seconds):
             msg = json.loads(payload)
             if msg["t"] == "state" and msg["camera"].get("recording"):
                 recording_seen = True
+                settled = (msg["camera"].get("videoQuality"), msg["camera"].get("videoFps"))
             elif msg["t"] in ("capture.done", "error"):
                 print("video:", msg)
                 saved = msg["t"] == "capture.done"
@@ -92,6 +95,9 @@ def check_video(s, seconds):
     s.settimeout(10)
     fps = frames / seconds
     print(f"video: recording={'yes' if recording_seen else 'NO'}, preview while recording {frames} frames ({fps:.1f} fps), saved={saved}")
+    if settled:
+        # The camera steps down (60 -> 30 fps, then a smaller size) when the phone can't run the request.
+        print(f"video: recorded as {settled[0]} {settled[1]} fps (asked {video_settings or 'defaults'})")
     send_json(s, {"t": "set", "mode": "photo"})
     frames_during(s, 2)
     if not (recording_seen and saved and fps > 5):
@@ -140,6 +146,8 @@ def main():
     ap.add_argument("--burst", type=int, help="shoot a burst of N (5/10/20) and count saved photos")
     ap.add_argument("--interval", help="SEC:SHOTS, e.g. 2:3 — run an interval and count saved photos (SHOTS: 10, 30, 100)")
     ap.add_argument("--video", type=int, help="record N seconds in Video mode; count preview frames while recording")
+    ap.add_argument("--video-quality", choices=["2160p", "1080p", "720p"], help="video size for --video")
+    ap.add_argument("--video-fps", type=int, choices=[30, 60], help="frame rate for --video (60 only where offered)")
     ap.add_argument("--state", action="store_true", help="print the camera's capabilities and exit")
     a = ap.parse_args()
 
@@ -158,7 +166,7 @@ def main():
             if ftype == CONTROL and json.loads(payload)["t"] == "state":
                 cam = json.loads(payload)["camera"]
                 for k in ["modes", "hasHdr", "manualSupported", "isoMin", "isoMax", "shutterMinNs", "shutterMaxNs",
-                          "focusMax", "wbModes", "resolutions", "hasFront", "hasFlash", "zoomMin", "zoomMax"]:
+                          "focusMax", "wbModes", "resolutions", "videoQualities", "videoFpsOptions", "hasFront", "hasFlash", "zoomMin", "zoomMax"]:
                     print(f"  {k:16} {cam.get(k)}")
                 return
 
@@ -176,7 +184,8 @@ def main():
                 if a.pause:
                     check_pause(s)
                 if a.video:
-                    check_video(s, a.video)
+                    video_settings = {k: v for k, v in (("videoQuality", a.video_quality), ("videoFps", a.video_fps)) if v}
+                    check_video(s, a.video, video_settings)
                 if a.burst and a.burst not in (5, 10, 20):
                     sys.exit("--burst needs 5, 10 or 20")
                 if a.burst:

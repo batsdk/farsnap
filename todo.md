@@ -67,7 +67,7 @@ Pixel-camera style UI, identical on both phones (camera phone = source of truth,
 
 ## 5. Video
 - [x] Remote start / stop recording, REC timer on both screens
-- [ ] Resolution picker up to 4K + fps (30 / 60) where supported (now: highest quality, 16:9)
+- [x] Video size (4K / 1080p / 720p) + frame rate (30 / 60) where supported. Only combos that bind next to preview + analysis are offered: Pixel 4 XL 1080p/720p at 30 or 60, Flip 5 1080p/720p at 30 (neither runs 4K with the live preview)
 - [~] Audio recorded on camera phone (mic permission; silent without it) — built, needs device test
 
 ## 6. Media

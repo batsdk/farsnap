@@ -134,3 +134,8 @@ A real phone as the remote gives far better fps than the emulator, which maxes o
 - [x] Remote: "Saved on the camera phone" after stopping, no white photo flash
 - [x] Camera app backgrounded mid-recording: recording stops, the part so far is saved (known limit until the foreground service)
 - [ ] Record start/stop sounds follow the shutter-sound setting
+- [x] Settings → Video size / Frame rate (Video mode only, hidden while recording); only sizes/rates the lens supports
+- [x] Each size/fps records as labelled — `link_probe.py … --video 4 --video-quality 1080p --video-fps 60`:
+  Pixel 4 XL 1080p60 → 1920×1080 59.4 fps, 720p60 → 59.9 fps; Flip 5 1080p/720p at 30 (60 not offered)
+- [x] Lens switch in Video at 60 fps: no crash, options follow the lens
+- [ ] 4K on a phone that can run it next to the live preview (neither test phone can)

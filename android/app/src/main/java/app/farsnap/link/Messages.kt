@@ -78,6 +78,8 @@ data class SetSettings(
     val timer: Int? = null,
     val ratio: String? = null,
     val resolution: String? = null,
+    val videoQuality: String? = null,
+    val videoFps: Int? = null,
     val hdr: Boolean? = null,
     val mirror: Boolean? = null,
     val grid: String? = null,

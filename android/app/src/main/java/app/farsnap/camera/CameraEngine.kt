@@ -17,6 +17,7 @@ import android.os.Build
 import android.os.SystemClock
 import android.provider.MediaStore
 import android.util.Log
+import android.util.Range
 import android.util.Size
 import android.view.Display
 import androidx.exifinterface.media.ExifInterface
@@ -25,13 +26,17 @@ import androidx.camera.camera2.interop.Camera2CameraControl
 import androidx.camera.camera2.interop.Camera2CameraInfo
 import androidx.camera.camera2.interop.CaptureRequestOptions
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop
+import androidx.camera.core.CameraInfo
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.DisplayOrientedMeteringPointFactory
+import androidx.camera.core.DynamicRange
 import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.ImageProxy
+import androidx.camera.core.Preview
+import androidx.camera.core.SessionConfig
 import androidx.camera.core.ZoomState
 import androidx.camera.core.resolutionselector.AspectRatioStrategy
 import androidx.camera.core.resolutionselector.ResolutionSelector
@@ -39,11 +44,12 @@ import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.extensions.ExtensionMode
 import androidx.camera.extensions.ExtensionsManager
 import androidx.camera.lifecycle.ProcessCameraProvider
-import androidx.camera.video.FallbackStrategy
 import androidx.camera.video.MediaStoreOutputOptions
 import androidx.camera.video.Quality
 import androidx.camera.video.QualitySelector
+import androidx.camera.video.Recorder
 import androidx.camera.video.Recording
+import androidx.camera.video.VideoCapture
 import androidx.camera.video.VideoRecordEvent
 import androidx.camera.view.CameraController
 import androidx.camera.view.video.AudioConfig
@@ -58,6 +64,8 @@ import app.farsnap.link.IntervalOptions
 import app.farsnap.link.IntervalShotOptions
 import app.farsnap.link.Flash
 import app.farsnap.link.Lens
+import app.farsnap.link.VideoFpsOptions
+import app.farsnap.link.VideoQuality
 import app.farsnap.link.Mode
 import app.farsnap.link.Ratio
 import app.farsnap.link.SetSettings
@@ -138,6 +146,13 @@ class CameraEngine(
     }
     private var extensions: ExtensionsManager? = null
     private var highResSizes: Set<Dim> = emptySet()
+    /** Video size + fps last handed to the controller; each setter rebinds, so skip repeats. */
+    private var appliedVideo: Pair<String, Int>? = null
+    /** "Let CameraX pick" (30 fps on every phone tried); captured before we ever set one. */
+    private val defaultFrameRate: Range<Int> = controller.videoCaptureTargetFrameRate
+    private var cameraProvider: ProcessCameraProvider? = null
+    /** Per lens: video size → frame rates it records next to preview + analysis. */
+    private val videoSupport = mutableMapOf<String, Map<String, List<Int>>>()
     /** Zoom to hold across camera restarts (ratio/mode changes rebind it at 1×); cleared by the next user zoom. */
     private var restoreZoom: Float? = null
     private var timerJob: Job? = null
@@ -158,10 +173,13 @@ class CameraEngine(
 
     init {
         applyResolutionSelectors()
+        setVideoConfig()
         controller.zoomState.observeForever(zoomObserver)
         controller.initializationFuture.addListener({ onCameraBound() }, mainExecutor)
         val providerFuture = ProcessCameraProvider.getInstance(app)
         providerFuture.addListener({
+            cameraProvider = providerFuture.get()
+            refreshVideoOptions()
             val extFuture = ExtensionsManager.getInstanceAsync(app, providerFuture.get())
             extFuture.addListener({
                 extensions = runCatching { extFuture.get() }.getOrNull()
@@ -177,6 +195,7 @@ class CameraEngine(
         set.lens?.takeIf { it != s.lens && !s.recording }?.let { lens ->
             restoreZoom = null // A new lens starts at its own 1×.
             _state.update { it.copy(lens = lens, exposure = 0, focusX = null, focusY = null, manualFocus = false) }
+            refreshVideoOptions() // Before the rebind: the front lens may not record the current size/fps.
             refreshModes() // Front cameras often lack Night/Portrait.
             rebindSelector()
         }
@@ -186,6 +205,17 @@ class CameraEngine(
             _state.update { it.copy(mode = mode, torch = false) }
             if (_state.value.effectiveRatio != s.effectiveRatio) applyResolutionSelectors()
             rebindSelector()
+        }
+        set.videoQuality?.takeIf { it != s.videoQuality && it in s.videoQualities && !s.recording }?.let { quality ->
+            restoreZoom = s.zoom
+            _state.update { it.copy(videoQuality = quality) }
+            refreshVideoOptions() // Frame rates depend on the size.
+            if (_state.value.mode == Mode.VIDEO) setVideoConfig() // The mode may have changed in this same message.
+        }
+        set.videoFps?.takeIf { it != s.videoFps && it in s.videoFpsOptions && !s.recording }?.let { fps ->
+            restoreZoom = s.zoom
+            _state.update { it.copy(videoFps = fps) }
+            if (_state.value.mode == Mode.VIDEO) setVideoConfig() // The mode may have changed in this same message.
         }
         set.torch?.takeIf { s.mode == Mode.VIDEO && s.hasFlash }?.let { torch ->
             controller.enableTorch(torch)
@@ -337,12 +367,80 @@ class CameraEngine(
         val main = if (s.mode == Mode.VIDEO) CameraController.VIDEO_CAPTURE else CameraController.IMAGE_CAPTURE
         // Each call rebinds, so order them to never pair analysis with an extension that refuses it:
         // leaving Portrait, switch the selector before analysis comes back; entering it, drop analysis first.
+        if (s.mode == Mode.VIDEO) setVideoConfig()
         if (analysisOk && controller.cameraSelector != selector) controller.cameraSelector = selector
         controller.setEnabledUseCases(main or (if (analysisOk) CameraController.IMAGE_ANALYSIS else 0))
         _streamFromPreview.value = !analysisOk
         if (controller.cameraSelector != selector) controller.cameraSelector = selector
         applyCaptureMode() // Burst falls back to single in extension modes.
         applyPro()
+    }
+
+    /**
+     * Offers only the video sizes and frame rates this lens can record next to preview + analysis.
+     * Checked up front: once CameraX refuses a bind, the controller stays broken until the screen
+     * rebinds it, so trying and stepping down isn't an option.
+     */
+    private fun refreshVideoOptions() {
+        val lens = _state.value.lens
+        val support = videoSupport.getOrPut(lens) { videoSupportFor(lens) }.ifEmpty { mapOf(VideoQuality.FHD to listOf(30)) }
+        _state.update {
+            val quality = CameraFormat.closestVideoQuality(it.videoQuality, support.keys.toList())
+            val rates = support.getValue(quality)
+            it.copy(
+                videoQualities = support.keys.toList(),
+                videoQuality = quality,
+                videoFpsOptions = rates,
+                videoFps = if (it.videoFps in rates) it.videoFps else 30,
+            )
+        }
+    }
+
+    private fun videoSupportFor(lens: String): Map<String, List<Int>> {
+        val selector = if (lens == Lens.FRONT) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
+        val info = runCatching { cameraProvider?.getCameraInfo(selector) }.getOrNull() ?: return emptyMap()
+        val caps = Recorder.getVideoCapabilities(info)
+        // The session check doesn't weigh frame rate (the Flip 5 "passes" 60 and records 30), so also
+        // require a fixed [fps, fps] range from the camera itself.
+        val fixedRates = info.supportedFrameRateRanges.filter { it.lower == it.upper }.map { it.upper }.toSet()
+        return VideoQuality.all.mapNotNull { name ->
+            val quality = VIDEO_QUALITIES.getValue(name)
+            val rates = if (caps.isQualitySupported(quality, DynamicRange.SDR)) {
+                VideoFpsOptions.filter { fps -> (fps == 30 || fps in fixedRates) && videoSessionSupported(info, quality, fps) }
+            } else {
+                emptyList()
+            }
+            rates.takeIf { it.isNotEmpty() }?.let { name to it }
+        }.toMap().also { Log.i(TAG, "Video on $lens camera: $it") }
+    }
+
+    /** Same streams the controller binds in Video mode: 16:9 preview, the recorder, 720p analysis. */
+    private fun videoSessionSupported(info: CameraInfo, quality: Quality, fps: Int): Boolean {
+        val preview = Preview.Builder()
+            .setResolutionSelector(ResolutionSelector.Builder().setAspectRatioStrategy(AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY).build())
+            .build()
+        val video = VideoCapture.Builder(Recorder.Builder().setQualitySelector(QualitySelector.from(quality)).build())
+            .apply { if (fps != 30) setTargetFrameRate(Range(fps, fps)) }
+            .build()
+        val analysis = ImageAnalysis.Builder()
+            .setResolutionSelector(analysisSelector(Ratio.R16_9))
+            .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
+            .build()
+        return runCatching { info.isSessionConfigSupported(SessionConfig(listOf(preview, video, analysis))) }
+            .onFailure { Log.w(TAG, "Video $quality $fps fps check failed", it) }
+            .getOrDefault(false)
+    }
+
+    /** Hands the chosen video size + frame rate to the controller (rebinds the camera when they change). */
+    private fun setVideoConfig() {
+        val s = _state.value
+        val config = s.videoQuality to s.videoFps
+        if (config == appliedVideo) return
+        val quality = VIDEO_QUALITIES[s.videoQuality] ?: Quality.FHD
+        controller.videoCaptureTargetFrameRate = if (s.videoFps == 30) defaultFrameRate else Range(s.videoFps, s.videoFps)
+        // No fallback strategy: CameraX would quietly record a smaller size while the UI says 4K.
+        controller.videoCaptureQualitySelector = QualitySelector.from(quality)
+        appliedVideo = config
     }
 
     // endregion
@@ -410,8 +508,6 @@ class CameraEngine(
         val s = _state.value
         val aspect = if (s.effectiveRatio == Ratio.R16_9) AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY
         else AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY
-        // Top of the adaptive-quality ladder; lower levels are scaled down in software, so no rebind.
-        val streamSize = if (s.effectiveRatio == Ratio.R16_9) Size(1280, 720) else Size(960, 720)
         controller.previewResolutionSelector = ResolutionSelector.Builder().setAspectRatioStrategy(aspect).build()
         val chosen = CameraFormat.parse(s.resolution)
         controller.imageCaptureResolutionSelector = ResolutionSelector.Builder()
@@ -428,13 +524,19 @@ class CameraEngine(
                 }
             }
             .build()
-        controller.videoCaptureQualitySelector = QualitySelector.from(
-            Quality.HIGHEST,
-            FallbackStrategy.lowerQualityOrHigherThan(Quality.HIGHEST),
-        )
-        controller.imageAnalysisResolutionSelector = ResolutionSelector.Builder()
-            .setAspectRatioStrategy(aspect)
-            .setResolutionStrategy(ResolutionStrategy(streamSize, ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER))
+        controller.imageAnalysisResolutionSelector = analysisSelector(s.effectiveRatio)
+    }
+
+    /** The remote stream's source: top of the adaptive-quality ladder (lower levels are scaled in software). */
+    private fun analysisSelector(ratio: String): ResolutionSelector {
+        val wide = ratio == Ratio.R16_9
+        return ResolutionSelector.Builder()
+            .setAspectRatioStrategy(
+                if (wide) AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY else AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY,
+            )
+            .setResolutionStrategy(
+                ResolutionStrategy(if (wide) Size(1280, 720) else Size(960, 720), ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER),
+            )
             .build()
     }
 
@@ -760,6 +862,11 @@ class CameraEngine(
     }
 
     private companion object {
+        val VIDEO_QUALITIES = mapOf(
+            VideoQuality.UHD to Quality.UHD,
+            VideoQuality.FHD to Quality.FHD,
+            VideoQuality.HD to Quality.HD,
+        )
         val WB_MODES = mapOf(
             WhiteBalance.AUTO to CameraMetadata.CONTROL_AWB_MODE_AUTO,
             WhiteBalance.DAYLIGHT to CameraMetadata.CONTROL_AWB_MODE_DAYLIGHT,

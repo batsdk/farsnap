@@ -245,6 +245,17 @@ private fun SettingsPanel(state: CameraState, onSet: (SetSettings) -> Unit) {
                     onSet(SetSettings(resolution = it))
                 }
             }
+            // Locked while recording: the size can't change mid-file.
+            if (video && !state.recording) {
+                if (state.videoQualities.size > 1) {
+                    SettingRow("Video size", state.videoQualities, state.videoQuality, CameraFormat::videoQuality) {
+                        onSet(SetSettings(videoQuality = it))
+                    }
+                }
+                if (state.videoFpsOptions.size > 1) {
+                    SettingRow("Frame rate", state.videoFpsOptions, state.videoFps, { "$it fps" }) { onSet(SetSettings(videoFps = it)) }
+                }
+            }
             if (state.hasHdr && state.mode == Mode.PHOTO) {
                 SettingRow("HDR", listOf(false, true), state.hdr, { if (it) "On" else "Off" }) { onSet(SetSettings(hdr = it)) }
             }
