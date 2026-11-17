@@ -78,6 +78,8 @@ data class PairingUiState(
     val code: String? = null,
     /** Wi-Fi Direct network name, or null when only same-Wi-Fi pairing is possible. */
     val directNetwork: String? = null,
+    /** Wi-Fi Direct group still coming up; [qr] only covers the shared Wi-Fi until then. */
+    val directStarting: Boolean = false,
     val peerName: String? = null,
     val shots: Int = 0,
     val lastPhoto: Uri? = null,
@@ -174,23 +176,28 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
             }
             server = socket
             // After a swap the group (ours, or the one we joined) is already up.
-            if (handoff?.group == null) {
+            if (handoff?.group == null && wifiDirect != null) {
+                // Creating the group takes seconds: show a same-Wi-Fi QR meanwhile, then swap in the full one.
+                publishPairing(null, directStarting = true)
                 val (ssid, passphrase) = trust.wifiDirectCredentials()
                 group = wifiDirect?.start(ssid, passphrase)
             }
             val group = group
-            val hosts = (listOfNotNull(group?.ownerAddress) + Device.localAddresses()).distinct()
-            val me = Device.identity(getApplication())
-            val pairing = PairingInfo(hosts, DEFAULT_PORT, code, group?.ssid, group?.passphrase, me.name, me.id)
-            val uri = pairing.toUri()
             Log.i(TAG, if (group != null) "Wi-Fi Direct group ${group.ssid} up, owner ${group.ownerAddress}" else "No Wi-Fi Direct group")
-            Log.i(TAG, "Pairing URI: $uri")
-            // `make pair` reads this via `adb run-as` (debug builds only) to pair the emulator.
-            File(getApplication<Application>().cacheDir, PAIRING_FILE).writeText(uri)
-            _pairing.update { it.copy(qr = qrCode(uri), code = code, directNetwork = group?.ssid) }
+            publishPairing(group, directStarting = false)
             advertise(true)
             serve(socket)
         }
+    }
+
+    private fun publishPairing(group: WifiDirectHost.Group?, directStarting: Boolean) {
+        val hosts = (listOfNotNull(group?.ownerAddress) + Device.localAddresses()).distinct()
+        val me = Device.identity(getApplication())
+        val uri = PairingInfo(hosts, DEFAULT_PORT, code, group?.ssid, group?.passphrase, me.name, me.id).toUri()
+        Log.i(TAG, "Pairing URI: $uri")
+        // `make pair` reads this via `adb run-as` (debug builds only) to pair the emulator.
+        File(getApplication<Application>().cacheDir, PAIRING_FILE).writeText(uri)
+        _pairing.update { it.copy(qr = qrCode(uri), code = code, directNetwork = group?.ssid, directStarting = directStarting) }
     }
 
     private suspend fun serve(socket: ServerSocket) {

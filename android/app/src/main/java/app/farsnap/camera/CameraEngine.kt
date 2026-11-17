@@ -82,6 +82,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.text.SimpleDateFormat
@@ -153,6 +154,8 @@ class CameraEngine(
     private var cameraProvider: ProcessCameraProvider? = null
     /** Per lens: video size → frame rates it records next to preview + analysis. */
     private val videoSupport = mutableMapOf<String, Map<String, List<Int>>>()
+    /** Per lens: extension modes (Night, Bokeh, HDR) it supports. */
+    private val extensionSupport = mutableMapOf<String, Set<Int>>()
     /** Zoom to hold across camera restarts (ratio/mode changes rebind it at 1×); cleared by the next user zoom. */
     private var restoreZoom: Float? = null
     private var timerJob: Job? = null
@@ -179,13 +182,29 @@ class CameraEngine(
         val providerFuture = ProcessCameraProvider.getInstance(app)
         providerFuture.addListener({
             cameraProvider = providerFuture.get()
-            refreshVideoOptions()
-            val extFuture = ExtensionsManager.getInstanceAsync(app, providerFuture.get())
-            extFuture.addListener({
-                extensions = runCatching { extFuture.get() }.getOrNull()
-                refreshModes()
-            }, mainExecutor)
+            probeLenses(videoSupport, ::videoSupportFor, ::refreshVideoOptions)
+            scope.launch {
+                // Its setup queries the camera service on the calling thread (~200 ms): not the main one.
+                extensions = withContext(Dispatchers.Default) {
+                    runCatching { ExtensionsManager.getInstanceAsync(app, providerFuture.get()).get() }.getOrNull()
+                }
+                if (extensions == null) refreshModes() else probeLenses(extensionSupport, ::extensionsFor, ::refreshModes)
+            }
         }, mainExecutor)
+    }
+
+    /**
+     * Capability checks take a few hundred ms per lens; on the main thread they stutter the screen
+     * opening. Fills [cache] off it, current lens first, and runs [onCurrent] once that one is in.
+     */
+    private fun <T> probeLenses(cache: MutableMap<String, T>, probe: (String) -> T, onCurrent: () -> Unit) {
+        scope.launch {
+            val current = _state.value.lens
+            for (lens in listOf(current, if (current == Lens.FRONT) Lens.BACK else Lens.FRONT)) {
+                cache[lens] = withContext(Dispatchers.Default) { probe(lens) }
+                if (lens == current) onCurrent()
+            }
+        }
     }
 
     // region Settings
@@ -329,8 +348,10 @@ class CameraEngine(
 
     // region Camera selection: lens + extension mode
 
-    private fun baseSelector() =
-        if (_state.value.lens == Lens.FRONT) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
+    private fun baseSelector() = selectorFor(_state.value.lens)
+
+    private fun selectorFor(lens: String) =
+        if (lens == Lens.FRONT) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
 
     private fun extensionMode(s: CameraState): Int = when {
         s.mode == Mode.NIGHT -> ExtensionMode.NIGHT
@@ -339,8 +360,18 @@ class CameraEngine(
         else -> ExtensionMode.NONE
     }
 
-    private fun available(mode: Int): Boolean =
-        runCatching { extensions?.isExtensionAvailable(baseSelector(), mode) == true }.getOrDefault(false)
+    private fun available(mode: Int): Boolean {
+        if (extensions == null) return false
+        val lens = _state.value.lens
+        return mode in extensionSupport.getOrPut(lens) { extensionsFor(lens) }
+    }
+
+    private fun extensionsFor(lens: String): Set<Int> {
+        val manager = extensions ?: return emptySet()
+        return listOf(ExtensionMode.NIGHT, ExtensionMode.BOKEH, ExtensionMode.HDR)
+            .filter { runCatching { manager.isExtensionAvailable(selectorFor(lens), it) }.getOrDefault(false) }
+            .toSet()
+    }
 
     /** Which modes this lens supports; drops the current mode/HDR if they're gone (e.g. after a lens switch). */
     private fun refreshModes() {
@@ -408,8 +439,7 @@ class CameraEngine(
     }
 
     private fun videoSupportFor(lens: String): Map<String, List<Int>> {
-        val selector = if (lens == Lens.FRONT) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
-        val info = runCatching { cameraProvider?.getCameraInfo(selector) }.getOrNull() ?: return emptyMap()
+        val info = runCatching { cameraProvider?.getCameraInfo(selectorFor(lens)) }.getOrNull() ?: return emptyMap()
         val caps = Recorder.getVideoCapabilities(info)
         // The session check doesn't weigh frame rate (the Flip 5 "passes" 60 and records 30), so also
         // require a fixed [fps, fps] range from the camera itself.

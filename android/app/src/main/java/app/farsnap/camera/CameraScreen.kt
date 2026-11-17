@@ -5,6 +5,7 @@ import android.content.Intent
 import androidx.camera.view.PreviewView
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -148,8 +149,11 @@ fun CameraScreen(onBack: () -> Unit, onSwap: () -> Unit, vm: CameraViewModel = v
                 }
             }
 
+            // Starts hidden so the sheet slides up when the screen opens instead of popping in.
+            val sheetVisible = remember { MutableTransitionState(false) }
+            sheetVisible.targetState = pairing.peerName == null && pairing.reconnectingPeer == null && !sheetHidden
             AnimatedVisibility(
-                visible = pairing.peerName == null && pairing.reconnectingPeer == null && !sheetHidden,
+                visibleState = sheetVisible,
                 enter = slideInVertically { it } + fadeIn(),
                 exit = slideOutVertically { it } + fadeOut(),
                 modifier = Modifier.align(Alignment.BottomCenter),
@@ -248,7 +252,7 @@ private fun PairingSheet(state: PairingUiState, onHide: () -> Unit) {
 @Composable
 private fun NetworkRow(state: PairingUiState) {
     val (icon, text) = when {
-        state.qr == null -> Icons.Rounded.WifiTethering to "Starting direct Wi-Fi…"
+        state.qr == null || state.directStarting -> Icons.Rounded.WifiTethering to "Starting direct Wi-Fi…"
         state.directNetwork != null -> Icons.Rounded.WifiTethering to "Direct Wi-Fi on · no router needed"
         else -> Icons.Rounded.WifiTetheringOff to "Direct Wi-Fi unavailable. Turn on Wi-Fi, or put both phones on the same Wi-Fi."
     }
