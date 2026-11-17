@@ -95,8 +95,11 @@ data class SetSettings(
     val iso: Int? = null,
     val shutterNs: Long? = null,
     val wb: String? = null,
+    val wbKelvin: Int? = null,
+    val wbTint: Int? = null,
     val manualFocus: Boolean? = null,
     val focusDistance: Float? = null,
+    val proPanel: Boolean? = null,
 ) : Control
 
 /** Tap to focus at (x, y), 0..1 of the upright frame. */

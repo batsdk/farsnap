@@ -10,6 +10,8 @@ import android.graphics.ImageFormat
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraMetadata
 import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.params.ColorSpaceTransform
+import android.hardware.camera2.params.RggbChannelVector
 import android.hardware.display.DisplayManager
 import android.media.MediaActionSound
 import android.net.Uri
@@ -18,6 +20,7 @@ import android.os.SystemClock
 import android.provider.MediaStore
 import android.util.Log
 import android.util.Range
+import android.util.Rational
 import android.util.Size
 import android.view.Display
 import androidx.exifinterface.media.ExifInterface
@@ -147,6 +150,8 @@ class CameraEngine(
     }
     private var extensions: ExtensionsManager? = null
     private var highResSizes: Set<Dim> = emptySet()
+    /** Calibration for Kelvin white balance; null hides [WhiteBalance.CUSTOM]. */
+    private var wbReferences: Pair<WhiteBalanceMath.Reference, WhiteBalanceMath.Reference?>? = null
     /** Video size + fps last handed to the controller; each setter rebinds, so skip repeats. */
     private var appliedVideo: Pair<String, Int>? = null
     /** "Let CameraX pick" (30 fps on every phone tried); captured before we ever set one. */
@@ -162,6 +167,7 @@ class CameraEngine(
     private var sequenceJob: Job? = null
     private var recording: Recording? = null
     private var focusJob: Job? = null
+    private var sessionJob: Job? = null
 
     private val zoomObserver = Observer<ZoomState> { zoom ->
         // A mode switch rebinds up to twice and each new camera starts at 1×, so the target stays
@@ -294,14 +300,17 @@ class CameraEngine(
         }
 
         val pro = set.manualExposure != null || set.iso != null || set.shutterNs != null ||
-            set.wb != null || set.manualFocus != null || set.focusDistance != null
+            set.wb != null || set.wbKelvin != null || set.wbTint != null || set.manualFocus != null || set.focusDistance != null
+        set.proPanel?.let { open -> updateSession { it.copy(proPanel = open) } }
         if (pro) {
-            _state.update {
+            updateSession {
                 it.copy(
                     manualExposure = set.manualExposure ?: it.manualExposure,
                     iso = (set.iso ?: it.iso).coerceIn(it.isoMin, it.isoMax),
                     shutterNs = (set.shutterNs ?: it.shutterNs).coerceIn(it.shutterMinNs, it.shutterMaxNs),
                     wb = set.wb?.takeIf { wb -> wb in it.wbModes } ?: it.wb,
+                    wbKelvin = (set.wbKelvin ?: it.wbKelvin).coerceIn(WhiteBalanceMath.KELVIN_MIN, WhiteBalanceMath.KELVIN_MAX),
+                    wbTint = (set.wbTint ?: it.wbTint).coerceIn(-WhiteBalanceMath.TINT_RANGE, WhiteBalanceMath.TINT_RANGE),
                     manualFocus = set.manualFocus ?: it.manualFocus,
                     focusDistance = (set.focusDistance ?: it.focusDistance).coerceIn(0f, it.focusMax),
                     // A manual focus point replaces the tap-to-focus ring.
@@ -309,7 +318,25 @@ class CameraEngine(
                     focusY = if (set.manualFocus == true) null else it.focusY,
                 )
             }
+        }
+    }
+
+    /**
+     * Applies a pro / Pro-panel change. If it moves Photo on or off the Auto extension (which ignores manual
+     * exposure and white balance), rebinds — that blocks the main thread for about a second, so it waits until
+     * the panel has animated. Opening the panel does the switch, so the Auto | Manual toggles stay instant.
+     */
+    private fun updateSession(change: (CameraState) -> CameraState) {
+        val before = _state.value.plainCamera
+        _state.update(change)
+        if (_state.value.plainCamera == before) {
             applyPro()
+            return
+        }
+        sessionJob?.cancel()
+        sessionJob = scope.launch {
+            delay(SESSION_SWITCH_DELAY_MS)
+            rebindSelector()
         }
     }
 
@@ -357,7 +384,8 @@ class CameraEngine(
         s.mode == Mode.NIGHT -> ExtensionMode.NIGHT
         s.mode == Mode.PORTRAIT -> ExtensionMode.BOKEH
         s.mode == Mode.PHOTO && s.hdr -> ExtensionMode.HDR
-        s.mode == Mode.PHOTO && available(ExtensionMode.AUTO) -> ExtensionMode.AUTO // EXP
+        // Extensions do their own exposure and colour, so manual settings need the plain camera.
+        s.mode == Mode.PHOTO && !s.plainCamera && available(ExtensionMode.AUTO) -> ExtensionMode.AUTO // EXP
         else -> ExtensionMode.NONE
     }
 
@@ -516,9 +544,15 @@ class CameraEngine(
         val iso = get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)
         val shutter = get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)
         val minFocus = get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
-        val wbModes = get(CameraCharacteristics.CONTROL_AWB_AVAILABLE_MODES)?.toList().orEmpty()
+        val awbModes = get(CameraCharacteristics.CONTROL_AWB_AVAILABLE_MODES)?.toList().orEmpty()
+        wbReferences = readWbReferences(c2).takeIf {
+            CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_POST_PROCESSING in capabilities &&
+                CameraMetadata.CONTROL_AWB_MODE_OFF in awbModes
+        }
+        val wbModes = awbModes
             .mapNotNull { mode -> WB_MODES.entries.find { it.value == mode }?.key }
             .ifEmpty { listOf(WhiteBalance.AUTO) }
+            .let { if (wbReferences != null) it + WhiteBalance.CUSTOM else it }
         val manual = CameraMetadata.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR in capabilities && iso != null && shutter != null
 
         val map = get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
@@ -543,6 +577,33 @@ class CameraEngine(
                 resolution = it.resolution?.takeIf { size -> size in sizes },
             )
         }
+    }
+
+    /**
+     * The sensor's two reference lights (typically daylight and tungsten) with their colour matrices, which
+     * Kelvin white balance interpolates between. Null when the lens doesn't publish them (no RAW support).
+     */
+    private fun readWbReferences(c2: Camera2CameraInfo): Pair<WhiteBalanceMath.Reference, WhiteBalanceMath.Reference?>? {
+        fun <T> get(key: CameraCharacteristics.Key<T>): T? = runCatching { c2.getCameraCharacteristic(key) }.getOrNull()
+        fun matrix(key: CameraCharacteristics.Key<ColorSpaceTransform>): DoubleArray? {
+            val t = get(key) ?: return null
+            val elements = arrayOfNulls<Rational>(9)
+            t.copyElements(elements, 0)
+            return DoubleArray(9) { elements[it]!!.toDouble() }
+        }
+        val kelvin1 = get(CameraCharacteristics.SENSOR_REFERENCE_ILLUMINANT1)?.let(WhiteBalanceMath::illuminantKelvin)
+        val cm1 = matrix(CameraCharacteristics.SENSOR_COLOR_TRANSFORM1)
+        if (kelvin1 == null || cm1 == null) return null
+        val ref1 = WhiteBalanceMath.Reference(kelvin1, cm1, matrix(CameraCharacteristics.SENSOR_CALIBRATION_TRANSFORM1))
+        val kelvin2 = get(CameraCharacteristics.SENSOR_REFERENCE_ILLUMINANT2)?.toInt()?.let(WhiteBalanceMath::illuminantKelvin)
+        val cm2 = matrix(CameraCharacteristics.SENSOR_COLOR_TRANSFORM2)
+        val ref2 = if (kelvin2 != null && cm2 != null) {
+            WhiteBalanceMath.Reference(kelvin2, cm2, matrix(CameraCharacteristics.SENSOR_CALIBRATION_TRANSFORM2))
+        } else {
+            null
+        }
+        // Sanity check: bad calibration data shouldn't offer a slider that does nothing useful.
+        return (ref1 to ref2).takeIf { WhiteBalanceMath.compute(5500, 0, ref1, ref2) != null }
     }
 
     /** Preview, photo and remote stream share one aspect ratio, so every screen frames the shot alike. */
@@ -593,8 +654,20 @@ class CameraEngine(
                 options.setCaptureRequestOption(CaptureRequest.SENSOR_SENSITIVITY, s.iso)
                 options.setCaptureRequestOption(CaptureRequest.SENSOR_EXPOSURE_TIME, s.shutterNs)
             }
-            WB_MODES[s.wb]?.takeIf { s.wb != WhiteBalance.AUTO }?.let {
-                options.setCaptureRequestOption(CaptureRequest.CONTROL_AWB_MODE, it)
+            val refs = wbReferences
+            val custom = refs?.takeIf { s.wb == WhiteBalance.CUSTOM }
+                ?.let { WhiteBalanceMath.compute(s.wbKelvin, s.wbTint, it.first, it.second) }
+            if (custom != null) {
+                val g = custom.gains
+                val transform = IntArray(18) { i -> if (i % 2 == 0) Math.round(custom.transform[i / 2] * 10_000) else 10_000 }
+                options.setCaptureRequestOption(CaptureRequest.CONTROL_AWB_MODE, CameraMetadata.CONTROL_AWB_MODE_OFF)
+                options.setCaptureRequestOption(CaptureRequest.COLOR_CORRECTION_MODE, CameraMetadata.COLOR_CORRECTION_MODE_TRANSFORM_MATRIX)
+                options.setCaptureRequestOption(CaptureRequest.COLOR_CORRECTION_GAINS, RggbChannelVector(g[0], g[1], g[2], g[3]))
+                options.setCaptureRequestOption(CaptureRequest.COLOR_CORRECTION_TRANSFORM, ColorSpaceTransform(transform))
+            } else {
+                WB_MODES[s.wb]?.takeIf { s.wb != WhiteBalance.AUTO }?.let {
+                    options.setCaptureRequestOption(CaptureRequest.CONTROL_AWB_MODE, it)
+                }
             }
             if (s.manualFocus && s.focusMax > 0f) {
                 options.setCaptureRequestOption(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_OFF)
@@ -907,6 +980,8 @@ class CameraEngine(
     }
 
     private companion object {
+        /** Lets the Pro panel finish opening before the session switch freezes the main thread. */
+        const val SESSION_SWITCH_DELAY_MS = 350L
         val VIDEO_QUALITIES = mapOf(
             VideoQuality.UHD to Quality.UHD,
             VideoQuality.FHD to Quality.FHD,

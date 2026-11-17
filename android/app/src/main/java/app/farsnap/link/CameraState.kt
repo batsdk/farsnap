@@ -91,10 +91,16 @@ data class CameraState(
     val shutterMaxNs: Long = 500_000_000,
     val wb: String = WhiteBalance.AUTO,
     val wbModes: List<String> = listOf(WhiteBalance.AUTO),
+    /** Light temperature for [WhiteBalance.CUSTOM] (3200 = tungsten looks neutral). */
+    val wbKelvin: Int = 5500,
+    /** -50 (green) to +50 (magenta), for [WhiteBalance.CUSTOM]. */
+    val wbTint: Int = 0,
     val manualFocus: Boolean = false,
     /** Diopters: 0 = infinity, [focusMax] = closest. */
     val focusDistance: Float = 0f,
     val focusMax: Float = 0f,
+    /** The Pro panel is open on either phone (last one to open or close it wins). */
+    val proPanel: Boolean = false,
 ) {
     /** Video is always 16:9; photos use the chosen [ratio]. */
     val effectiveRatio: String get() = if (mode == Mode.VIDEO) Ratio.R16_9 else ratio
@@ -104,6 +110,12 @@ data class CameraState(
 
     /** Extensions (Night, Portrait, HDR) run their own processing and don't take manual settings. */
     val proAvailable: Boolean get() = manualSupported && ((mode == Mode.PHOTO && !hdr) || mode == Mode.VIDEO)
+
+    /** Some pro setting is off auto. */
+    val proOverride: Boolean get() = manualExposure || wb != WhiteBalance.AUTO || manualFocus
+
+    /** Photo skips the Auto extension (it ignores manual settings) while Pro is open or in use. */
+    val plainCamera: Boolean get() = proOverride || proPanel
 
     /**
      * Burst needs fast captures; extension modes take seconds per shot, so they shoot singles.
@@ -153,6 +165,17 @@ object WhiteBalance {
     const val CLOUDY = "cloudy"
     const val INCANDESCENT = "incandescent"
     const val FLUORESCENT = "fluorescent"
+    /** Kelvin + tint; only offered when the lens takes manual colour correction and has calibration data. */
+    const val CUSTOM = "custom"
+
+    /** Rough light temperature of each preset, so the Kelvin slider starts from the preset picked. */
+    fun presetKelvin(wb: String): Int? = when (wb) {
+        DAYLIGHT -> 5500
+        CLOUDY -> 6500
+        INCANDESCENT -> 3200
+        FLUORESCENT -> 4000
+        else -> null
+    }
 }
 
 object Lens {

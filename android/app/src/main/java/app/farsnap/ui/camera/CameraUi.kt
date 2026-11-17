@@ -151,7 +151,10 @@ fun CameraUi(
                     topStart = topStart,
                 )
                 Box(Modifier.fillMaxWidth().weight(1f).clipToBounds(), contentAlignment = Alignment.Center) {
-                    Viewfinder(state, proOpen && state.proAvailable, { proOpen = !proOpen }, onSet, onFocus, viewfinder)
+                    Viewfinder(state, proOpen && state.proAvailable, {
+                        proOpen = !proOpen
+                        onSet(SetSettings(proPanel = proOpen))
+                    }, onSet, onFocus, viewfinder)
                     Column(Modifier.align(Alignment.TopCenter).padding(top = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         status()
                         if (state.recording) {
