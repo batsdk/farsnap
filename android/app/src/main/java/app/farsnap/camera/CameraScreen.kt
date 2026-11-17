@@ -2,6 +2,8 @@ package app.farsnap.camera
 
 import android.Manifest
 import android.content.Intent
+import android.content.res.ColorStateList
+import android.widget.ProgressBar
 import androidx.camera.view.PreviewView
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -62,6 +64,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.Observer
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import app.farsnap.R
@@ -169,26 +172,58 @@ private fun CameraPreview(vm: CameraViewModel) {
     val lifecycleOwner = LocalLifecycleOwner.current
     val engine = vm.engine
     var view by remember { mutableStateOf<PreviewView?>(null) }
-    DisposableEffect(lifecycleOwner) {
-        engine.controller.bindToLifecycle(lifecycleOwner)
+    var streaming by remember { mutableStateOf(false) }
+    val ready by engine.ready.collectAsStateWithLifecycle()
+    DisposableEffect(lifecycleOwner, ready) {
+        if (ready) engine.controller.bindToLifecycle(lifecycleOwner)
         // Extension modes that can't feed ImageAnalysis stream a copy of this viewfinder instead.
         engine.previewBitmap = { view?.bitmap }
         onDispose {
             engine.previewBitmap = null
-            engine.controller.unbind()
+            if (ready) engine.controller.unbind()
         }
     }
-    AndroidView(
-        factory = {
-            PreviewView(it).apply {
-                // The box around us already has the photo's aspect ratio; FIT never crops the shot.
-                scaleType = PreviewView.ScaleType.FIT_CENTER
-                controller = engine.controller
-                view = this
-            }
-        },
-        modifier = Modifier.fillMaxSize(),
-    )
+    DisposableEffect(view, lifecycleOwner) {
+        val stream = view?.previewStreamState
+        val observer = Observer<PreviewView.StreamState> { streaming = it == PreviewView.StreamState.STREAMING }
+        stream?.observe(lifecycleOwner, observer)
+        onDispose { stream?.removeObserver(observer) }
+    }
+    Box(Modifier.fillMaxSize()) {
+        AndroidView(
+            factory = {
+                PreviewView(it).apply {
+                    // The box around us already has the photo's aspect ratio; FIT never crops the shot.
+                    scaleType = PreviewView.ScaleType.FIT_CENTER
+                    controller = engine.controller
+                    view = this
+                }
+            },
+            modifier = Modifier.fillMaxSize(),
+        )
+        AnimatedVisibility(visible = !streaming, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.fillMaxSize()) {
+            CameraLoading()
+        }
+    }
+}
+
+/**
+ * Shown until frames arrive. Starting a camera extension blocks the main thread for about a second, so the
+ * spinner is a platform ProgressBar: its animated drawable runs on the RenderThread and keeps turning.
+ */
+@Composable
+private fun CameraLoading() {
+    Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
+        AndroidView(
+            factory = {
+                ProgressBar(it).apply {
+                    isIndeterminate = true
+                    indeterminateTintList = ColorStateList.valueOf(android.graphics.Color.WHITE)
+                }
+            },
+            modifier = Modifier.size(40.dp),
+        )
+    }
 }
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)

@@ -116,6 +116,13 @@ class CameraEngine(
     private val _state = MutableStateFlow(CameraState())
     val state: StateFlow<CameraState> = _state.asStateFlow()
 
+    /**
+     * False until this lens's extension modes are known. The screen binds the camera only then, so Photo
+     * opens straight into the Auto extension: binding plain first and rebinding froze the screen ~1.5 s.
+     */
+    private val _ready = MutableStateFlow(false)
+    val ready: StateFlow<Boolean> = _ready.asStateFlow()
+
     private val _streamFromPreview = MutableStateFlow(false)
     /**
      * True when the current extension can't run ImageAnalysis alongside it (common for Night and
@@ -168,6 +175,8 @@ class CameraEngine(
     private var recording: Recording? = null
     private var focusJob: Job? = null
     private var sessionJob: Job? = null
+    /** Camera [onCameraBound] last read, so it runs once per bind. */
+    private var boundInfo: CameraInfo? = null
 
     private val zoomObserver = Observer<ZoomState> { zoom ->
         // A mode switch rebinds up to twice and each new camera starts at 1×, so the target stays
@@ -192,7 +201,8 @@ class CameraEngine(
             scope.launch {
                 // Its setup queries the camera service on the calling thread (~200 ms): not the main one.
                 extensions = withContext(Dispatchers.Default) {
-                    runCatching { ExtensionsManager.getInstanceAsync(app, providerFuture.get()).get() }.getOrNull()
+                    // The camera waits for this (see [ready]), so a stuck vendor service mustn't hold it forever.
+                    runCatching { ExtensionsManager.getInstanceAsync(app, providerFuture.get()).get(3, TimeUnit.SECONDS) }.getOrNull()
                 }
                 if (extensions == null) refreshModes() else probeLenses(extensionSupport, ::extensionsFor, ::refreshModes)
             }
@@ -420,6 +430,7 @@ class CameraEngine(
             )
         }
         rebindSelector()
+        _ready.value = true
     }
 
     private fun rebindSelector() {
@@ -519,6 +530,9 @@ class CameraEngine(
 
     private fun onCameraBound() {
         val info = controller.cameraInfo ?: return
+        // Zoom state fires many times per bind; the capability reads are slow on extension cameras.
+        if (info === boundInfo) return
+        boundInfo = info
         val exposure = info.exposureState
         val hasFront = runCatching { controller.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA) }.getOrDefault(false)
         _state.update {
