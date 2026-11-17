@@ -652,7 +652,10 @@ class CameraEngine(
                 else -> {
                     _state.update { it.copy(capturing = true) }
                     try {
-                        takePhoto(requestId).saved.await()
+                        val shot = takePhoto(requestId)
+                        // Night needs the phone held still until the frame is processed. Any other photo
+                        // frees the shutter once the sensor has it; encoding and saving carry on behind.
+                        if (s.mode == Mode.NIGHT) shot.saved.await() else shot.started.await()
                     } finally {
                         _state.update { it.copy(capturing = false) }
                     }
