@@ -357,6 +357,7 @@ class CameraEngine(
         s.mode == Mode.NIGHT -> ExtensionMode.NIGHT
         s.mode == Mode.PORTRAIT -> ExtensionMode.BOKEH
         s.mode == Mode.PHOTO && s.hdr -> ExtensionMode.HDR
+        s.mode == Mode.PHOTO && available(ExtensionMode.AUTO) -> ExtensionMode.AUTO // EXP
         else -> ExtensionMode.NONE
     }
 
@@ -368,9 +369,9 @@ class CameraEngine(
 
     private fun extensionsFor(lens: String): Set<Int> {
         val manager = extensions ?: return emptySet()
-        return listOf(ExtensionMode.NIGHT, ExtensionMode.BOKEH, ExtensionMode.HDR)
+        return listOf(ExtensionMode.NIGHT, ExtensionMode.BOKEH, ExtensionMode.HDR, ExtensionMode.AUTO, ExtensionMode.FACE_RETOUCH)
             .filter { runCatching { manager.isExtensionAvailable(selectorFor(lens), it) }.getOrDefault(false) }
-            .toSet()
+            .toSet().also { Log.d("FarsnapExp", "extensions $lens: $it") } // EXP
     }
 
     /** Which modes this lens supports; drops the current mode/HDR if they're gone (e.g. after a lens switch). */
