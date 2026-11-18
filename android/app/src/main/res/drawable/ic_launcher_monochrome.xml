@@ -12,10 +12,14 @@
         android:scaleX="0.8"
         android:scaleY="0.8"
         android:translateX="-2">
-        <!-- The F. -->
-        <path
-            android:fillColor="#FF000000"
-            android:pathData="M33,26H63Q70,26 70,33V35Q70,42 63,42H47Q44,42 44,45V47Q44,50 47,50H57Q64,50 64,57Q64,64 57,64H47Q44,64 44,67V75Q44,82 37,82H33Q26,82 26,75V33Q26,26 33,26Z" />
+        <!-- The F, with a gap cut where the camera overlaps it; there are no outlines here to keep them apart. -->
+        <group>
+            <!-- Whole canvas clockwise, the tilted camera grown by 2 counter-clockwise, so it clips out as a hole. -->
+            <clip-path android:pathData="M0,0H108V108H0Z M53.8,81.0L85.3,86.6L89.7,61.9L77.8,59.9L78.6,55.4L64.8,53.0L64.1,57.4L58.2,56.4Z" />
+            <path
+                android:fillColor="#FF000000"
+                android:pathData="M33,26H63Q70,26 70,33V35Q70,42 63,42H47Q44,42 44,45V47Q44,50 47,50H57Q64,50 64,57Q64,64 57,64H47Q44,64 44,67V75Q44,82 37,82H33Q26,82 26,75V33Q26,26 33,26Z" />
+        </group>
         <!-- The camera, with the lens cut out. -->
         <group
             android:pivotX="72"

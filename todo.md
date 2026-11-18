@@ -106,7 +106,7 @@ Pixel-camera style UI, identical on both phones (camera phone = source of truth,
 - [x] Material 3 Expressive redesign (home, camera, remote)
 - [x] Camera UI layout: ⚙ settings sheet at 3/5 height (this-mode section + "Both phones"), "Pro" chip by the zoom pills, ratio toggle in the top bar (2026-11-17)
 - [x] Onboarding (3-page intro, first launch only) + permission rationale before each role's system prompt, Settings path when denied for good
-- [ ] Adaptive launcher icon + themed icon
+- [x] Adaptive launcher icon + themed icon (2026-11-18)
 - [ ] Tablet / foldable layouts (tablet as a big viewfinder, like SayCheese's iPad mode)
 - [ ] Localization
 - [ ] Release build, signing, F-Droid / Play listing
