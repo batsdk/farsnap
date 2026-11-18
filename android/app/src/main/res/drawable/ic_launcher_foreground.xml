@@ -1,21 +1,63 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Viewfinder brackets around a shutter, inside the 66dp adaptive safe zone. -->
+<!-- A chunky white F with a little camera tucked under its middle bar, both outlined like stickers. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <path
-        android:fillColor="#00000000"
-        android:strokeColor="#FFF5A524"
-        android:strokeWidth="4.5"
-        android:strokeLineCap="round"
-        android:strokeLineJoin="round"
-        android:pathData="M33,43V33H43 M65,33H75V43 M75,65V75H65 M43,75H33V65" />
-    <path
-        android:fillColor="#00000000"
-        android:strokeColor="#FFFFFFFF"
-        android:strokeWidth="3"
-        android:pathData="M54,42a12,12 0,1 1,0 24a12,12 0,1 1,0 -24z" />
-    <path android:fillColor="#FFFFFFFF" android:pathData="M54,46.5a7.5,7.5 0,1 1,0 15a7.5,7.5 0,1 1,0 -15z" />
+    <!-- Shrunk and nudged about the centre so everything clears the 66dp safe zone. -->
+    <group
+        android:pivotX="54"
+        android:pivotY="54"
+        android:scaleX="0.8"
+        android:scaleY="0.8"
+        android:translateX="-2">
+        <!-- The F. -->
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:strokeColor="#FF111111"
+            android:strokeWidth="4"
+            android:strokeLineJoin="round"
+            android:pathData="M33,26H63Q70,26 70,33V35Q70,42 63,42H47Q44,42 44,45V47Q44,50 47,50H57Q64,50 64,57Q64,64 57,64H47Q44,64 44,67V75Q44,82 37,82H33Q26,82 26,75V33Q26,26 33,26Z" />
+        <!-- The camera, tilted a little. -->
+        <group
+            android:pivotX="72"
+            android:pivotY="70"
+            android:rotation="10">
+            <!-- Viewfinder bump. -->
+            <path
+                android:fillColor="#FF34D399"
+                android:strokeColor="#FF111111"
+                android:strokeWidth="3"
+                android:strokeLineJoin="round"
+                android:pathData="M64,62V59Q64,56.5 66.5,56.5H71.5Q74,56.5 74,59V62Z" />
+            <!-- Body. -->
+            <path
+                android:fillColor="#FF34D399"
+                android:strokeColor="#FF111111"
+                android:strokeWidth="3"
+                android:strokeLineJoin="round"
+                android:pathData="M63,61H81Q86,61 86,66V77Q86,82 81,82H63Q58,82 58,77V66Q58,61 63,61Z" />
+            <!-- Shine on the body. -->
+            <path
+                android:fillColor="#00000000"
+                android:strokeColor="#FFA7F3D0"
+                android:strokeWidth="2.2"
+                android:strokeLineCap="round"
+                android:pathData="M61.8,66.5V71" />
+            <!-- Lens. -->
+            <path
+                android:fillColor="#FFFFFFFF"
+                android:strokeColor="#FF111111"
+                android:strokeWidth="3"
+                android:pathData="M65.5,71.5A6.5,6.5 0,1 0,78.5,71.5A6.5,6.5 0,1 0,65.5,71.5Z" />
+            <path
+                android:fillColor="#FF065F46"
+                android:pathData="M69.2,71.5A2.8,2.8 0,1 0,74.8,71.5A2.8,2.8 0,1 0,69.2,71.5Z" />
+            <!-- Flash. -->
+            <path
+                android:fillColor="#FFFFFFFF"
+                android:pathData="M80,65.5A1.5,1.5 0,1 0,83,65.5A1.5,1.5 0,1 0,80,65.5Z" />
+        </group>
+    </group>
 </vector>
