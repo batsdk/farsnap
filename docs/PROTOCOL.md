@@ -152,6 +152,7 @@ Not offered while recording or during a burst/interval run.
 | `set` | any of: `lens` (`back`/`front`), `mode` (`photo`/`video`/`night`/`portrait`), `torch` (video only), `zoom` (ratio), `exposure` (EV index), `flash` (`off`/`auto`/`on`), `timer` (0/3/10), `ratio` (`4:3`/`16:9`), `resolution` (`"WxH"` from `resolutions`), `videoQuality` (`2160p`/`1080p`/`720p` from `videoQualities`), `videoFps` (30/60 from `videoFpsOptions`; both ignored while recording), `hdr`, `mirror`, `grid` (`off`/`3x3`/`4x4`), `sound`, pro: `manualExposure`, `iso`, `shutterNs`, `wb` (`auto`/`daylight`/`cloudy`/`incandescent`/`fluorescent`/`custom`, from `wbModes`), `wbKelvin` (2000–10000, light temperature for `custom`), `wbTint` (-50 green to +50 magenta), `proPanel` (Pro panel opened/closed on that phone; Photo leaves the Auto extension while it's open or any pro setting is manual, so the session switch happens on open rather than on each toggle), `manualFocus`, `focusDistance` (diopters, 0 = ∞), `saveOnCamera` / `saveOnRemote` (where shots are kept; a change that would turn both off is ignored), `dimScreen` (camera phone dims after 30 s without a touch while a remote is connected), `drive` (`single`/`burst`/`interval`), `burstCount` (5/10/20), `intervalSec` (2/5/10/30/60), `intervalShots` (10/30/100, 0 = until stopped). Absent = unchanged; drive settings are ignored while a run is going |
 | `focus` | `x`, `y` — 0..1 of the upright frame |
 | `media.received` | `transferId`, `ok` (bool, default true). See Media transfer |
+| `media.get` | `shot`. Send this shot at full quality for the gallery. See Gallery |
 
 ### Camera → Remote
 | `t` | Fields |
@@ -160,7 +161,9 @@ Not offered while recording or during a burst/interval run.
 | `swap.request` | — Camera's user asked to swap roles; the remote answers with `swap` |
 | `capture.done` | `id` (0 = local shutter), `name` — photo saved on Camera |
 | `stream` | `level` (0 = lowest), `levels`, `width`, `height` (current preview frame), `fps` (delivered), `rttMs` (frame sent → ack). About once a second |
-| `media.begin` | `transferId`, `kind` (`photo`/`video`), `mime`, `size`, `name`, `id` (capture request; 0 = local shutter), `folder` (burst/interval album, e.g. `Burst_20261116_101500`; absent for single shots) |
+| `media.begin` | `transferId`, `kind` (`photo`/`video`), `mime`, `size`, `name`, `id` (capture request; 0 = local shutter), `folder` (burst/interval album, e.g. `Burst_20261116_101500`; absent for single shots), `shot` (see Gallery; 0 = unknown), `review` (true = answer to `media.get`, not a Save-on-remote copy) |
+| `media.shot` | `shot`, `name`, `kind`, `thumb` (base64 JPEG, long side ≤ 320 px; absent if none could be made). A shot was saved this session |
+| `media.unavailable` | `shot`. Answer to `media.get` when the camera can't send it |
 | `media.end` | `transferId`, `sha256` (lowercase hex of the whole file) |
 | `error` | `id`, `code`, `message` |
 
@@ -176,6 +179,19 @@ Shots wait in a camera-side queue until confirmed: if the link drops, half-recei
 remote and resent from the start after the reconnect (new `transferId`). A different remote connecting
 clears the queue. With `saveOnCamera` off, the camera deletes its copy only after `ok: true`; with no remote
 connected, or after a failed transfer, it keeps everything.
+
+### Gallery (review shots on the remote)
+Every photo and video saved while a remote is paired is announced with `media.shot`, in capture order, so the
+remote can show the session's shots in a grid. `shot` is an id the camera picks (Android: the MediaStore id),
+unique on that camera phone. Shots not yet announced when the link drops are announced after the reconnect;
+a different remote only hears about shots taken after it connected.
+
+To see one at full quality the remote sends `media.get` {`shot`}. The camera sends the file like any other
+transfer, with `review: true`, ahead of queued Save-on-remote copies; the remote keeps it in a private cache
+(not its gallery) for viewing and sharing, and still answers `media.received`. A review transfer never deletes
+the camera's copy. A shot that wasn't announced to this remote, or that's gone from the camera, is answered with
+`media.unavailable`. After a reconnect the remote sends `media.get` again for fetches that hadn't finished.
+Save-on-remote transfers carry `shot` too, so the remote's gallery uses that copy instead of fetching it.
 
 ## 6. Feature parity checklist (all free)
 

@@ -3,6 +3,7 @@
 
 usage: link_probe.py HOST PORT CODE [--frames N] [--shoot] [--pause] [--burst N] [--interval SEC:SHOTS]
                      [--video SEC [--video-quality 2160p|1080p|720p] [--video-fps 30|60]] [--transfer [--video SEC]]
+                     [--gallery]
 
 Without --transfer the probe turns the camera's "Save on remote" off, so other checks don't wait on copies.
 """
@@ -93,6 +94,51 @@ def check_transfer(s, video_seconds=None):
             elif msg["t"] == "error":
                 sys.exit(f"transfer FAILED: {msg}")
     sys.exit("transfer FAILED: nothing arrived in 2 min")
+
+
+def check_gallery(s):
+    """Shoots with Save on remote off: expects media.shot with a thumbnail, then fetches it with media.get
+    (review transfer, sha256 checked), and checks that an unknown shot is refused."""
+    send_json(s, {"t": "set", "mode": "photo", "saveOnCamera": True, "saveOnRemote": False})
+    frames_during(s, 1.5)
+    send_json(s, {"t": "capture.photo", "id": 9})
+    s.settimeout(1)
+    shot, begin, digest, got, asked_missing, end = None, None, None, 0, False, time.time() + 60
+    while time.time() < end:
+        try:
+            ftype, payload = recv(s)
+        except socket.timeout:
+            continue
+        if ftype == PREVIEW:
+            send_json(s, {"t": "preview.ack", "seq": struct.unpack(">i", payload[:4])[0]})
+        elif ftype == PING:
+            send(s, PONG, b"")
+        elif ftype == MEDIA and begin:
+            digest.update(payload[12:]); got += len(payload) - 12
+        elif ftype == CONTROL:
+            msg = json.loads(payload)
+            if msg["t"] == "media.shot" and shot is None:
+                shot = msg["shot"]
+                print(f"gallery: media.shot {msg['name']} ({msg['kind']}), thumb {len(msg.get('thumb') or '') * 3 // 4} bytes")
+                send_json(s, {"t": "media.get", "shot": shot})
+            elif msg["t"] == "media.begin":
+                if not msg.get("review") or msg.get("shot") != shot:
+                    sys.exit(f"gallery FAILED: unexpected {msg}")
+                begin, digest, got, started = msg, hashlib.sha256(), 0, time.time()
+            elif msg["t"] == "media.end" and begin:
+                ok = got == begin["size"] and digest.hexdigest() == msg["sha256"]
+                send_json(s, {"t": "media.received", "transferId": msg["transferId"], "ok": ok})
+                print(f"gallery: fetched {got} bytes in {time.time() - started:.1f} s, sha256 {'ok' if ok else 'MISMATCH'}")
+                if not ok:
+                    sys.exit("gallery FAILED")
+                send_json(s, {"t": "media.get", "shot": 1}); asked_missing = True
+            elif msg["t"] == "media.unavailable" and asked_missing:
+                print("gallery: unknown shot refused (media.unavailable)")
+                s.settimeout(10)
+                return
+            elif msg["t"] == "error":
+                sys.exit(f"gallery FAILED: {msg}")
+    sys.exit("gallery FAILED: " + ("no media.shot" if shot is None else "fetch didn't finish") + " within 1 min")
 
 
 def check_pause(s):
@@ -194,6 +240,7 @@ def main():
     ap.add_argument("--video-quality", choices=["2160p", "1080p", "720p"], help="video size for --video")
     ap.add_argument("--video-fps", type=int, choices=[30, 60], help="frame rate for --video (60 only where offered)")
     ap.add_argument("--transfer", action="store_true", help="shoot (or record with --video) and verify the copy sent to the remote")
+    ap.add_argument("--gallery", action="store_true", help="shoot, then fetch the shot for the gallery (media.shot / media.get)")
     ap.add_argument("--state", action="store_true", help="print the camera's capabilities and exit")
     a = ap.parse_args()
 
@@ -231,6 +278,8 @@ def main():
                 print(f"preview: {frames} frames, {frames/dt:.1f} fps, avg {size//frames//1024} KiB, rotation {rot}")
                 if a.pause:
                     check_pause(s)
+                if a.gallery:
+                    check_gallery(s)
                 if a.transfer:
                     check_transfer(s, a.video)
                     return

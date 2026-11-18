@@ -42,18 +42,34 @@ private const val ACK_TIMEOUT_MS = 60_000L
  * its own copy only when the remote has confirmed one and Save on camera is off.
  */
 class MediaSender(private val context: Context, private val scope: CoroutineScope) {
-    class Item(val uri: Uri, val name: String, val requestId: Int)
+    /** [review]: asked for by the remote's gallery (`media.get`); it isn't saved there and ours is never deleted. */
+    class Item(val uri: Uri, val name: String, val requestId: Int, val shot: Long = 0, val review: Boolean = false)
 
     private val outbox = ArrayDeque<Item>()
     private val added = Channel<Unit>(Channel.CONFLATED)
     private val acks = ConcurrentHashMap<Int, CompletableDeferred<Boolean>>()
     private val transferIds = AtomicInteger(0)
+    /** Head of [outbox] while it's on its way. */
+    @Volatile private var sending: Item? = null
 
     /** Called with the uri once the remote has a verified copy (true) or gave up on it (false). */
     var onDelivered: ((uri: Uri, ok: Boolean) -> Unit)? = null
+    /** A [Item.review] file is gone on our side; the remote should stop waiting for it. */
+    var onMissing: ((Item) -> Unit)? = null
 
     fun enqueue(item: Item) {
         synchronized(outbox) { outbox.addLast(item) }
+        added.trySend(Unit)
+    }
+
+    /** Someone is looking at this shot on the remote: it goes ahead of queued Save-on-remote copies. */
+    fun enqueueReview(item: Item) {
+        synchronized(outbox) {
+            if (outbox.any { it.review && it.shot == item.shot }) return
+            var at = if (sending != null && outbox.firstOrNull() === sending) 1 else 0
+            while (at < outbox.size && outbox[at].review) at++
+            outbox.add(at, item)
+        }
         added.trySend(Unit)
     }
 
@@ -72,15 +88,21 @@ class MediaSender(private val context: Context, private val scope: CoroutineScop
                 added.receive()
                 continue
             }
+            sending = item
             val ok = try {
                 send(conn, item)
             } catch (e: IOException) {
                 Log.i(TAG, "Transfer of ${item.name} interrupted", e)
                 return@launch // Link dropped: resend from the start on the next connection.
+            } finally {
+                sending = null
             }
             // Delivered, or the remote couldn't take it (no space, unreadable file): either way move on.
             synchronized(outbox) { outbox.remove(item) }
-            if (ok != null) onDelivered?.invoke(item.uri, ok)
+            when {
+                item.review -> if (ok == null) onMissing?.invoke(item)
+                ok != null -> onDelivered?.invoke(item.uri, ok)
+            }
         }
     }
 
@@ -94,7 +116,7 @@ class MediaSender(private val context: Context, private val scope: CoroutineScop
         val ack = CompletableDeferred<Boolean>().also { acks[id] = it }
         try {
             val kind = if (mime.startsWith("video/")) MediaKind.VIDEO else MediaKind.PHOTO
-            conn.send(MediaBegin(id, kind, mime, size, item.name, item.requestId, folder(item.uri)))
+            conn.send(MediaBegin(id, kind, mime, size, item.name, item.requestId, folder(item.uri), item.shot, item.review))
             val digest = MessageDigest.getInstance("SHA-256")
             input.use { stream ->
                 val buffer = ByteArray(CHUNK_SIZE)

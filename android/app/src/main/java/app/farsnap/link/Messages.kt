@@ -139,7 +139,10 @@ data class SwapRoles(val code: String, val port: Int) : Control
 @SerialName("capture.done")
 data class CaptureDone(val id: Int, val name: String) : Control
 
-/** Camera → remote: a saved photo or video follows as MEDIA_CHUNK frames. [folder] is the burst/interval album. */
+/**
+ * Camera → remote: a saved photo or video follows as MEDIA_CHUNK frames. [folder] is the burst/interval album.
+ * [shot] links it to a [MediaShot]; [review] = sent for the gallery (`media.get`), not to be saved on the remote.
+ */
 @Serializable
 @SerialName("media.begin")
 data class MediaBegin(
@@ -150,7 +153,24 @@ data class MediaBegin(
     val name: String,
     val id: Int = 0,
     val folder: String? = null,
+    val shot: Long = 0,
+    val review: Boolean = false,
 ) : Control
+
+/** Camera → remote: a shot was saved this session; [thumb] is a small base64 JPEG for the gallery grid. */
+@Serializable
+@SerialName("media.shot")
+data class MediaShot(val shot: Long, val name: String, val kind: String, val thumb: String? = null) : Control
+
+/** Remote → camera: send this shot at full quality for the gallery (answered with a `review` transfer). */
+@Serializable
+@SerialName("media.get")
+data class MediaGet(val shot: Long) : Control
+
+/** Camera → remote: can't send that shot (deleted, or never announced to this remote). */
+@Serializable
+@SerialName("media.unavailable")
+data class MediaUnavailable(val shot: Long) : Control
 
 /** Camera → remote: all chunks sent; [sha256] (hex) of the whole file. */
 @Serializable

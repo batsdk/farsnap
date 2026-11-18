@@ -22,7 +22,9 @@ import app.farsnap.link.Incoming
 import app.farsnap.link.LanAdvert
 import app.farsnap.link.Lens
 import app.farsnap.link.LinkConnection
+import app.farsnap.link.MediaGet
 import app.farsnap.link.MediaReceived
+import app.farsnap.link.MediaUnavailable
 import app.farsnap.link.NearbyCamera
 import app.farsnap.link.PairingInfo
 import app.farsnap.link.PreviewAck
@@ -38,6 +40,7 @@ import app.farsnap.link.WifiDirectHost
 import app.farsnap.link.WifiJoin
 import app.farsnap.link.acceptRemote
 import app.farsnap.link.qrCode
+import app.farsnap.ui.gallery.GalleryShot
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -79,7 +82,6 @@ data class PairingUiState(
     val directStarting: Boolean = false,
     val peerName: String? = null,
     val shots: Int = 0,
-    val lastPhoto: Uri? = null,
     val stream: StreamStats? = null,
     /** Remote that just dropped; for a grace period we wait for it instead of showing the QR. */
     val reconnectingPeer: String? = null,
@@ -90,9 +92,12 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
     private val analysisExecutor = Executors.newSingleThreadExecutor()
     val engine = CameraEngine(app, viewModelScope, ::onPreviewFrame, analysisExecutor).apply {
         onCaptured = { id, name, uri ->
-            _pairing.update { it.copy(shots = it.shots + 1, lastPhoto = uri) }
+            _pairing.update { it.copy(shots = it.shots + 1) }
             reply(CaptureDone(id, name))
-            if (uri != null && state.value.saveOnRemote) media.enqueue(MediaSender.Item(uri, name, id))
+            if (uri != null) {
+                shots.add(uri, name)
+                if (state.value.saveOnRemote) media.enqueue(MediaSender.Item(uri, name, id, shotId(uri)))
+            }
         }
         onCaptureFailed = { id, message -> reply(ErrorMessage(id, "capture_failed", message)) }
     }
@@ -101,7 +106,13 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
     val camera: StateFlow<CameraState> = engine.state
 
     /** Full-quality copies for the remote (Save on remote). */
-    private val media = MediaSender(app, viewModelScope).apply { onDelivered = ::onDelivered }
+    private val media = MediaSender(app, viewModelScope).apply {
+        onDelivered = ::onDelivered
+        onMissing = { reply(MediaUnavailable(it.shot)) }
+    }
+    private val shots = SessionShots(app, viewModelScope)
+    /** This session's shots on this phone, oldest first. */
+    val gallery: StateFlow<List<GalleryShot>> = shots.gallery
     /** Shots queued for one remote aren't sent to a different one. */
     private var lastRemoteId: String? = null
 
@@ -222,6 +233,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
             _pairing.update { it.copy(peerName = hello.name, reconnectingPeer = null) }
             val keepAlive = conn.keepAlive(viewModelScope)
             val transfers = media.start(conn)
+            val announcing = shots.start(conn, hello.id)
             val sync = viewModelScope.launch(Dispatchers.Default) { // Encoding the state isn't the UI's job.
                 camera.collect { state ->
                     try {
@@ -237,6 +249,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
             } finally {
                 sync.cancel()
                 transfers.cancel()
+                announcing.cancel()
                 keepAlive.cancel()
                 conn.close()
                 connection = null
@@ -297,6 +310,12 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
             media.onReceived(msg)
             return
         }
+        if (msg is MediaGet) {
+            val shot = peer?.id?.let { shots.find(it, msg.shot) }
+            if (shot == null) reply(MediaUnavailable(msg.shot))
+            else media.enqueueReview(MediaSender.Item(shot.uri, shot.name, 0, shot.id, review = true))
+            return
+        }
         if (msg is PreviewControl) {
             previewWanted = msg.on
             if (msg.on) {
@@ -322,7 +341,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
         val deleted = runCatching { getApplication<Application>().contentResolver.delete(uri, null, null) > 0 }
             .onFailure { Log.w(TAG, "Couldn't delete $uri after sending it", it) }
             .getOrDefault(false)
-        if (deleted) _pairing.update { if (it.lastPhoto == uri) it.copy(lastPhoto = null) else it }
+        if (deleted) shots.deleted(uri)
     }
 
     /**

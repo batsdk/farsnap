@@ -83,7 +83,7 @@ Pixel-camera style UI, identical on both phones (camera phone = source of truth,
 - [x] Transfer captures to remote (128 KiB MEDIA_CHUNKs, sha256 verified, full quality, queued + resent after a drop)
 - [x] Save on: Both / Camera / Remote (settings, both phones; never "nowhere"; camera copy deleted only after a verified transfer)
 - [~] Save to gallery (MediaStore, `Pictures/Farsnap`, `Movies/Farsnap`)
-- [ ] In-app gallery of the session's shots + share sheet (review the last shots on the remote at full quality)
+- [~] In-app gallery of the session's shots + share sheet (review the last shots on the remote at full quality) — both phones; remote gets thumbnails as shots are saved (`media.shot`) and fetches full quality on open (`media.get`), works with Save on = Camera — built, needs device test
 - [x] Transfer progress for videos ("Receiving video 45%" pill on the remote; photos too)
 
 ## 7. Hands-free

@@ -1,7 +1,6 @@
 package app.farsnap.camera
 
 import android.Manifest
-import android.content.Intent
 import android.content.res.ColorStateList
 import android.widget.ProgressBar
 import androidx.camera.view.PreviewView
@@ -30,7 +29,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.WifiTethering
@@ -55,7 +53,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -76,6 +73,8 @@ import app.farsnap.ui.common.GlassIconButton
 import app.farsnap.ui.common.KeepScreenOn
 import app.farsnap.ui.common.LightSystemBarIcons
 import app.farsnap.ui.common.StatusPill
+import app.farsnap.ui.gallery.Gallery
+import app.farsnap.ui.gallery.LastShotButton
 import app.farsnap.ui.common.linkColor
 import app.farsnap.ui.common.linkLabel
 import app.farsnap.ui.permissions.CameraRoleNeeds
@@ -84,7 +83,6 @@ import app.farsnap.ui.permissions.rememberPermissionGate
 
 @Composable
 fun CameraScreen(onBack: () -> Unit, onSwap: () -> Unit, vm: CameraViewModel = viewModel()) {
-    val context = LocalContext.current
     LaunchedEffect(Unit) { vm.swapped.collect { onSwap() } }
     // Wi-Fi Direct and mic are optional: without them the QR works on a shared Wi-Fi and videos are silent.
     val permissions = rememberPermissionGate(CameraRoleNeeds, onSettled = vm::start)
@@ -106,7 +104,9 @@ fun CameraScreen(onBack: () -> Unit, onSwap: () -> Unit, vm: CameraViewModel = v
 
     val pairing by vm.pairing.collectAsStateWithLifecycle()
     val camera by vm.camera.collectAsStateWithLifecycle()
+    val gallery by vm.gallery.collectAsStateWithLifecycle()
     var sheetHidden by rememberSaveable { mutableStateOf(false) }
+    var galleryOpen by rememberSaveable { mutableStateOf(false) }
 
     DimWhenIdle(enabled = camera.dimScreen && pairing.peerName != null, awake = camera.countdown > 0) {
         Box(Modifier.fillMaxSize()) {
@@ -132,13 +132,7 @@ fun CameraScreen(onBack: () -> Unit, onSwap: () -> Unit, vm: CameraViewModel = v
                     }
                 },
                 bottomStart = {
-                    pairing.lastPhoto?.let { uri ->
-                        GlassIconButton(Icons.Rounded.PhotoLibrary, "Open last photo", {
-                            context.startActivity(
-                                Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION),
-                            )
-                        }, Modifier.size(56.dp))
-                    }
+                    gallery.lastOrNull()?.let { LastShotButton(it, onClick = { galleryOpen = true }, Modifier.size(56.dp)) }
                 },
                 topStart = {
                     if (pairing.peerName != null && !camera.recording && !camera.sequenceRunning) {
@@ -166,6 +160,7 @@ fun CameraScreen(onBack: () -> Unit, onSwap: () -> Unit, vm: CameraViewModel = v
             ) {
                 CameraTheme { PairingSheet(pairing, onHide = { sheetHidden = true }) }
             }
+            if (galleryOpen) Gallery(gallery, onClose = { galleryOpen = false })
         }
     }
 }

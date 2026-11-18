@@ -258,3 +258,19 @@ whether the remote kept its internet. Paste each result line here.
 - [x] Camera app restarted mid-session → remote rejoins the group and reconnects within ~5 s — was 30 s (camera tore down and recreated its group); now the camera reuses the system's leftover group: link 1 s after the camera is up, 9 s total incl. cold start
 - [ ] Android 12 or lower phone as camera (Location permission path), if one is available
 
+### Session gallery + share
+Camera + remote paired. Default Save on = Camera (the remote fetches shots when they're opened).
+- [ ] Camera phone: after the first shot a thumbnail button replaces "Open last photo"; tap → gallery opens on the newest shot
+- [ ] Remote: thumbnail appears next to Disconnect within a second of each shot (fits beside the shutter on a small phone)
+- [ ] Remote gallery opens on the newest shot: thumbnail first, "Getting full quality…" then %, then sharp; pinch / double-tap zoom shows full detail
+- [ ] Swipe for older shots while at 1×; while zoomed in, a swipe pans instead
+- [ ] Grid button shows all of this session's shots, newest first; tap one opens it
+- [ ] Video: play button fetches (progress shown) then opens the system player; videos aren't fetched just by swiping past
+- [ ] Share on a photo not fetched yet: fetches, then the share sheet opens; sharing to Messages / Drive sends the full-size file (same size as on the camera)
+- [ ] Save on = Both / Remote: shots open at once (no fetch), share works; Remote only: camera's thumbnail drops off its gallery once sent, remote still has it
+- [ ] Burst 10: all 10 show up in the remote's grid; opening one mid-burst still loads it
+- [ ] Viewing a shot doesn't add a copy to the remote's phone gallery; review files are gone after leaving the remote screen (`adb shell run-as app.farsnap ls cache/review`)
+- [ ] Shot deleted on the camera phone (Google Photos) → remote shows "Not on the camera phone anymore"
+- [ ] Link drop mid-fetch: progress resets, completes after the reconnect
+- [ ] A different remote connecting sees an empty gallery (no earlier shots)
+- [ ] Live preview keeps moving while a photo is being fetched

@@ -65,6 +65,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -101,6 +102,8 @@ import app.farsnap.ui.common.GlassColor
 import app.farsnap.ui.common.StatusPill
 import app.farsnap.ui.common.linkColor
 import app.farsnap.ui.common.linkLabel
+import app.farsnap.ui.gallery.Gallery
+import app.farsnap.ui.gallery.LastShotButton
 import app.farsnap.ui.permissions.PermissionRationale
 import app.farsnap.ui.permissions.RemoteRoleNeeds
 import app.farsnap.ui.permissions.rememberPermissionGate
@@ -380,6 +383,8 @@ private fun LiveView(vm: RemoteViewModel, peerName: String, reconnecting: Boolea
     val captures by vm.captures.collectAsStateWithLifecycle()
     val stream by vm.stream.collectAsStateWithLifecycle()
     val transfer by vm.transfer.collectAsStateWithLifecycle()
+    val gallery by vm.gallery.collectAsStateWithLifecycle()
+    var galleryOpen by rememberSaveable { mutableStateOf(false) }
     val flash = remember { Animatable(0f) }
     LaunchedEffect(captures) {
         if (captures > 0) {
@@ -403,7 +408,14 @@ private fun LiveView(vm: RemoteViewModel, peerName: String, reconnecting: Boolea
                 StatusPill("Receiving $what ${it.percent}%", Modifier.padding(top = 8.dp))
             }
         },
-        bottomStart = { GlassIconButton(Icons.Rounded.LinkOff, "Disconnect", vm::scanAgain, Modifier.size(56.dp)) },
+        bottomStart = {
+            // Two 48 dp buttons still fit beside the shutter on a 360 dp wide phone.
+            val last = gallery.lastOrNull()
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                GlassIconButton(Icons.Rounded.LinkOff, "Disconnect", vm::scanAgain, Modifier.size(if (last == null) 56.dp else 48.dp))
+                if (last != null) LastShotButton(last, onClick = { galleryOpen = true })
+            }
+        },
         topStart = {
             if (!reconnecting && !camera.recording && !camera.sequenceRunning) {
                 Spacer(Modifier.width(8.dp))
@@ -425,6 +437,7 @@ private fun LiveView(vm: RemoteViewModel, peerName: String, reconnecting: Boolea
             }
         }
     }
+    if (galleryOpen) Gallery(gallery, onClose = { galleryOpen = false }, onFetch = vm::fetch)
 }
 
 /**

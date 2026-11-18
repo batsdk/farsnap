@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Shots fetched for the remote's gallery, shared from there with the share sheet. -->
+<paths>
+    <cache-path name="review" path="review/" />
+</paths>

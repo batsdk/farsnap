@@ -2,6 +2,8 @@ package app.farsnap.remote
 
 import android.app.Application
 import android.graphics.BitmapFactory
+import android.net.Uri
+import android.util.Base64
 import android.util.Log
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -21,7 +23,11 @@ import app.farsnap.link.LinkConnection
 import app.farsnap.link.LinkRejected
 import app.farsnap.link.MediaBegin
 import app.farsnap.link.MediaEnd
+import app.farsnap.link.MediaGet
+import app.farsnap.link.MediaKind
 import app.farsnap.link.MediaReceived
+import app.farsnap.link.MediaShot
+import app.farsnap.link.MediaUnavailable
 import app.farsnap.link.NearbyCamera
 import app.farsnap.link.Mode
 import app.farsnap.link.PairingInfo
@@ -43,6 +49,8 @@ import app.farsnap.link.connectToCamera
 import app.farsnap.link.discoverCameras
 import app.farsnap.link.stopWifiDirectDiscovery
 import app.farsnap.link.joinWifi
+import app.farsnap.ui.gallery.GalleryShot
+import app.farsnap.ui.gallery.MediaImages
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -53,6 +61,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -115,6 +124,12 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     /** Photo or video arriving from the camera phone (Save on remote); drives a progress pill. */
     val transfer: StateFlow<TransferProgress?> = _transfer.asStateFlow()
 
+    private val _gallery = MutableStateFlow<List<GalleryShot>>(emptyList())
+    /** This session's shots on the camera phone, oldest first; full quality once fetched or saved here. */
+    val gallery: StateFlow<List<GalleryShot>> = _gallery.asStateFlow()
+    /** Camera the gallery belongs to: a different one starts it afresh. */
+    private var galleryCamera: String? = null
+
     private val _captures = MutableStateFlow(0)
     /** Increments on every confirmed capture; drives the shutter flash. */
     val captures: StateFlow<Int> = _captures.asStateFlow()
@@ -138,6 +153,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     private var leftoverRemoved = false
 
     init {
+        receiver.clearReviews() // Left over from a session that ended with the app killed.
         // This phone was the camera a moment ago: connect back to the other phone, now the camera.
         RoleSwap.take()?.let { handoff ->
             wifi = handoff.wifi
@@ -296,6 +312,13 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         val keepAlive = conn.keepAlive(this)
         try {
             if (!previewActive) conn.send(PreviewControl(on = false))
+            if (welcome.id != galleryCamera) {
+                galleryCamera = welcome.id
+                _gallery.value = emptyList()
+                withContext(Dispatchers.IO) { receiver.clearReviews() }
+            }
+            // Fetches cut off by the drop (or still waiting): the camera may have restarted and forgotten them.
+            _gallery.value.filter { it.progress != null }.forEach { conn.send(MediaGet(it.id)) }
             _status.value = RemoteStatus.Connected(welcome.name)
             conn.incoming().collect { onIncoming(conn, it) }
         } finally {
@@ -305,6 +328,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
             _stream.value = null
             receiver.abortAll() // The camera resends unconfirmed shots after the reconnect.
             _transfer.value = null
+            _gallery.update { list -> list.map { if (it.progress != null) it.copy(progress = 0f) else it } }
         }
     }
 
@@ -377,6 +401,21 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
 
     fun focus(x: Float, y: Float) = send(Focus(x, y))
 
+    /** Gallery wants [shot] at full quality; it arrives as a `review` transfer (sent again after a reconnect). */
+    fun fetch(shot: GalleryShot) {
+        if (shot.uri != null) return
+        updateShot(shot.id) { it.copy(progress = 0f, unavailable = false) }
+        send(MediaGet(shot.id))
+    }
+
+    /** Changes the gallery entry for [id], adding it first if this is the first we hear of it. */
+    private fun updateShot(id: Long, name: String = "", kind: String = MediaKind.PHOTO, change: (GalleryShot) -> GalleryShot) {
+        _gallery.update { list ->
+            val i = list.indexOfFirst { it.id == id }
+            if (i < 0) list + change(GalleryShot(id, name, kind)) else list.toMutableList().apply { set(i, change(get(i))) }
+        }
+    }
+
     private suspend fun onIncoming(conn: LinkConnection, incoming: Incoming) {
         when (incoming) {
             is Incoming.Preview -> {
@@ -385,10 +424,14 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
                 if (image != null) _preview.value = image
             }
             is Incoming.Media -> {
-                // A chunk is 128 KB: a big video would redraw the pill hundreds of times for the same percentage.
-                withContext(Dispatchers.IO) { receiver.chunk(incoming.chunk) }
-                    ?.takeIf { it.percent != _transfer.value?.percent }
-                    ?.let { _transfer.value = it }
+                val progress = withContext(Dispatchers.IO) { receiver.chunk(incoming.chunk) } ?: return
+                // A chunk is 128 KB: a big video would redraw hundreds of times for the same percentage.
+                if (progress.review) {
+                    val shown = _gallery.value.find { it.id == progress.shot }?.progress
+                    if (shown == null || (shown * 100).toInt() != progress.percent) updateShot(progress.shot) { it.copy(progress = progress.fraction) }
+                } else if (progress.percent != _transfer.value?.percent) {
+                    _transfer.value = progress
+                }
             }
             is Incoming.Message -> when (val msg = incoming.control) {
                 is CaptureDone -> {
@@ -397,13 +440,30 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
                     // With Save on remote, the message waits until the copy has arrived here.
                     if (!_camera.value.sequenceRunning && !_camera.value.saveOnRemote) _events.send("Saved on the camera phone")
                 }
+                is MediaShot -> {
+                    val thumb = msg.thumb?.let { withContext(Dispatchers.Default) { decodeThumb(it) } }
+                    updateShot(msg.shot, msg.name, msg.kind) { it.copy(name = msg.name, kind = msg.kind, thumb = thumb ?: it.thumb) }
+                }
+                is MediaUnavailable -> updateShot(msg.shot) { it.copy(progress = null, unavailable = it.uri == null) }
                 is MediaBegin -> {
                     val opened = withContext(Dispatchers.IO) { receiver.begin(msg) }
-                    _transfer.value = if (opened) TransferProgress(msg.name, msg.kind, 0, msg.size, inRun = msg.folder != null) else null
+                    if (msg.review) {
+                        updateShot(msg.shot, msg.name, msg.kind) { it.copy(progress = if (opened) 0f else null) }
+                        if (!opened) _events.send("Couldn't load that shot: this phone may be out of space.")
+                    } else {
+                        _transfer.value = if (opened) TransferProgress(msg.name, msg.kind, 0, msg.size, inRun = msg.folder != null) else null
+                    }
                 }
                 is MediaEnd -> {
-                    val uri = withContext(Dispatchers.IO) { receiver.end(msg) }
+                    val received = withContext(Dispatchers.IO) { receiver.end(msg) }
+                    val uri = received?.uri
                     conn.send(MediaReceived(msg.transferId, ok = uri != null))
+                    val begin = received?.begin
+                    if (begin != null && begin.shot != 0L && (uri != null || begin.review)) onShotArrived(begin, uri)
+                    if (begin?.review == true) {
+                        if (uri == null) _events.send("Couldn't load that shot. Open it again to retry.")
+                        return
+                    }
                     val inRun = _transfer.value?.inRun == true
                     _transfer.value = null
                     when {
@@ -422,6 +482,20 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** The full-quality file is here (gallery fetch or Save on remote); null = a fetch that failed. */
+    private suspend fun onShotArrived(begin: MediaBegin, uri: Uri?) {
+        updateShot(begin.shot, begin.name, begin.kind) { it.copy(uri = uri ?: it.uri, progress = null) }
+        // Announced without a thumbnail (or not at all yet): make one from our copy.
+        if (uri == null || _gallery.value.find { it.id == begin.shot }?.thumb != null) return
+        val thumb = withContext(Dispatchers.IO) { MediaImages.thumbnail(getApplication(), uri, begin.kind == MediaKind.VIDEO) } ?: return
+        updateShot(begin.shot) { it.copy(thumb = it.thumb ?: thumb.asImageBitmap()) }
+    }
+
+    private fun decodeThumb(base64: String): ImageBitmap? = runCatching {
+        val bytes = Base64.decode(base64, Base64.NO_WRAP)
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+    }.getOrNull()
+
     private fun decode(frame: PreviewFrame): LiveFrame? {
         val bitmap = BitmapFactory.decodeByteArray(frame.jpeg, 0, frame.jpeg.size) ?: return null
         return LiveFrame(bitmap.asImageBitmap(), frame.rotation)
@@ -439,6 +513,7 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
 
     override fun onCleared() {
         connection?.close()
+        receiver.clearReviews()
         wifi?.release()
         group?.stop()
     }
