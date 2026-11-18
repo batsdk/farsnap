@@ -52,7 +52,7 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import app.farsnap.R
 import app.farsnap.ui.common.Amber
-import app.farsnap.ui.common.DayScene
+import app.farsnap.ui.common.DuskScene
 import app.farsnap.ui.common.PhoneGlyph
 import app.farsnap.ui.common.DarkStatusIcons
 import app.farsnap.ui.common.PhoneRole
@@ -65,7 +65,7 @@ fun HomeScreen(onCamera: () -> Unit, onRemote: () -> Unit) {
     Surface(color = colors.surface, modifier = Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
             Box(Modifier.fillMaxWidth().height(320.dp)) {
-                DayScene(Modifier.matchParentSize())
+                DuskScene(Modifier.matchParentSize())
             }
             // A sheet rising over the scene's bottom edge.
             Surface(

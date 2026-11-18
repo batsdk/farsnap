@@ -350,6 +350,145 @@ fun DayScene(modifier: Modifier = Modifier) {
     }
 }
 
+private val Dusk = listOf(Color(0xFFB9B5E4), Color(0xFFF4C0A8), Color(0xFFFBD48E))
+private val DuskSun = Color(0xFFFFEAB2)
+private val Ridge = Color(0xFFA295C6)
+private val RidgeNear = Color(0xFF8576AE)
+private val Lake = listOf(Color(0xFFEDB99F), Color(0xFFA79BC9))
+private val Shore = Color(0xFF55704A)
+private val ShoreLight = Color(0xFF6E8A58)
+private val Teal = Color(0xFF2F7F86)
+private val Cream = Color(0xFFF1E4CF)
+private val SkinLight = Color(0xFFB07A5C)
+private val Bird = Color(0xFF6F6390)
+
+/**
+ * Home hero: golden hour by a lake. A family poses on the shore while one of them raises the remote; the
+ * phone on its tripod frames them, the viewfinder brackets lock on, and the link flows from remote to camera.
+ * (The intro's first page has the hillside [DayScene], so Home shows something new.)
+ */
+@Composable
+fun DuskScene(modifier: Modifier = Modifier) {
+    val lock = remember { Animatable(0f) }
+    LaunchedEffect(Unit) {
+        delay(300)
+        lock.animateTo(1f, tween(600, easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)))
+    }
+    // Read while drawing, so the flowing link only redraws this canvas.
+    val flow = rememberInfiniteTransition(label = "dusk")
+        .animateFloat(0f, 1f, infiniteRepeatable(tween(900, easing = LinearEasing)), label = "flow")
+    Canvas(modifier) {
+        val w = size.width
+        val h = size.height
+        val u = w / 360f
+        val horizon = h * 0.52f
+
+        drawRect(Brush.verticalGradient(Dusk, 0f, horizon), size = Size(w, horizon))
+        // Setting in a valley left of the group, so it shows and its path on the water stays clear of them.
+        val sun = Offset(w * 0.42f, horizon - 14 * u)
+        drawCircle(Brush.radialGradient(listOf(DuskSun.copy(alpha = 0.7f), DuskSun.copy(alpha = 0f)), sun, 150 * u), 150 * u, sun)
+        drawCircle(DuskSun, 30 * u, sun)
+        bird(Offset(w * 0.24f, h * 0.2f), u)
+        bird(Offset(w * 0.31f, h * 0.26f), u * 0.75f)
+        bird(Offset(w * 0.2f, h * 0.3f), u * 0.6f)
+
+        // Mountains across the lake; they hide the bottom of the setting sun.
+        fun ridge(color: Color, vararg peaks: Pair<Float, Float>) = drawPath(
+            Path().apply {
+                moveTo(0f, horizon)
+                peaks.forEach { (x, y) -> lineTo(w * x, horizon - y * u) }
+                lineTo(w, horizon)
+                close()
+            },
+            color,
+        )
+        ridge(Ridge, 0f to 30f, 0.14f to 52f, 0.3f to 24f, 0.42f to 4f, 0.56f to 30f, 0.8f to 58f, 1f to 34f)
+        ridge(RidgeNear, 0f to 12f, 0.22f to 26f, 0.42f to 2f, 0.66f to 16f, 0.88f to 30f, 1f to 16f)
+
+        drawRect(Brush.verticalGradient(Lake, horizon, h * 0.76f), Offset(0f, horizon), Size(w, h * 0.76f - horizon))
+        // The sun's path on the water.
+        for (i in 0 until 5) {
+            val y = horizon + (7 + i * 9) * u
+            val half = (26 - i * 4) * u
+            drawLine(DuskSun.copy(alpha = 0.85f - i * 0.14f), Offset(sun.x - half, y), Offset(sun.x + half, y), 3 * u, StrokeCap.Round)
+        }
+
+        fun shore(top: Float, rise: Float, color: Color) = drawPath(
+            Path().apply {
+                moveTo(0f, top)
+                cubicTo(w * 0.35f, top + 6 * u, w * 0.6f, top - rise, w, top - rise * 0.6f)
+                lineTo(w, h)
+                lineTo(0f, h)
+                close()
+            },
+            color,
+        )
+        shore(h * 0.74f, 16 * u, ShoreLight)
+        shore(h * 0.77f, 14 * u, Shore)
+
+        // The group, the tallest one raising the remote.
+        val feetY = h * 0.775f
+        person(Offset(w * 0.6f, feetY), 44 * u, Teal, Trousers, Skin)
+        val holder = Offset(w * 0.68f, feetY + 1 * u)
+        person(holder, 50 * u, Jacket, Trousers, SkinLight)
+        person(Offset(w * 0.755f, feetY), 32 * u, Cream, Teal, Skin)
+        val hand = Offset(holder.x + 16 * u, holder.y - 50 * u)
+        drawLine(Jacket, Offset(holder.x + 6 * u, holder.y - 32 * u), hand, 4.5f * u, StrokeCap.Round)
+        val remote = Offset(hand.x - 2.5f * u, hand.y - 8 * u)
+        drawRoundRect(Ui, remote, Size(5 * u, 8 * u), CornerRadius(1 * u))
+
+        val t = lock.value
+        val group = Rect(w * 0.6f - 18 * u, feetY - 62 * u, w * 0.755f + 14 * u, feetY + 6 * u)
+        brackets(group.inflate(26 * u * (1 - t)), 9 * u, 2.5f * u, AmberInk.copy(alpha = t))
+
+        // The camera phone on its tripod, seen from behind: its screen shows the group.
+        val head = Offset(w * 0.2f, h * 0.84f)
+        listOf(-0.09f, 0f, 0.08f).forEach { dx ->
+            drawLine(Tripod, head, Offset(head.x + w * dx, h + 4 * u), 3 * u, StrokeCap.Round)
+        }
+        val cam = Rect(Offset(head.x - 40 * u, head.y - 48 * u), Size(80 * u, 42 * u))
+        drawLine(Tripod, head, Offset(head.x, cam.bottom), 4 * u)
+        phone(cam, -3f, u * 0.7f) { duskThumb(it) }
+
+        // The shot is triggered from the remote, so the link flows towards the camera.
+        val arc = Path().apply {
+            moveTo(remote.x + 2 * u, remote.y - 4 * u)
+            quadraticTo((cam.right + remote.x) / 2, cam.top - 80 * u, cam.right - 4 * u, cam.top)
+        }
+        val dash = PathEffect.dashPathEffect(floatArrayOf(5 * u, 5 * u), -flow.value * 10 * u)
+        drawPath(arc, Color.White.copy(alpha = 0.95f * t), style = Stroke(2 * u, cap = StrokeCap.Round, pathEffect = dash))
+    }
+}
+
+/** Someone standing at [feet], [tall] from feet to the top of the head. */
+private fun DrawScope.person(feet: Offset, tall: Float, jacket: Color, trousers: Color, skin: Color) {
+    drawRoundRect(trousers, Offset(feet.x - tall * 0.11f, feet.y - tall * 0.32f), Size(tall * 0.22f, tall * 0.32f), CornerRadius(tall * 0.04f))
+    drawRoundRect(jacket, Offset(feet.x - tall * 0.15f, feet.y - tall * 0.71f), Size(tall * 0.3f, tall * 0.44f), CornerRadius(tall * 0.11f))
+    drawCircle(skin, tall * 0.15f, Offset(feet.x, feet.y - tall * 0.85f))
+}
+
+private fun DrawScope.bird(c: Offset, u: Float) {
+    val wing = Path().apply {
+        moveTo(c.x - 7 * u, c.y - 3 * u)
+        quadraticTo(c.x - 3 * u, c.y - 4 * u, c.x, c.y)
+        quadraticTo(c.x + 3 * u, c.y - 4 * u, c.x + 7 * u, c.y - 3 * u)
+    }
+    drawPath(wing, Bird, style = Stroke(1.5f * u, cap = StrokeCap.Round))
+}
+
+/** The camera phone's screen in [DuskScene]: the same lake, with the group in frame. */
+private fun DrawScope.duskThumb(r: Rect) {
+    drawRect(Brush.verticalGradient(Dusk, r.top, r.top + r.height * 0.6f), r.topLeft, r.size)
+    drawCircle(DuskSun, r.height * 0.13f, r.at(0.3f, 0.58f))
+    drawRect(RidgeNear, Offset(r.left, r.top + r.height * 0.58f), Size(r.width, r.height * 0.12f))
+    drawRect(Lake[0], Offset(r.left, r.top + r.height * 0.7f), Size(r.width, r.height * 0.12f))
+    drawRect(Shore, Offset(r.left, r.top + r.height * 0.82f), Size(r.width, r.height * 0.18f))
+    listOf(0.42f to Teal, 0.52f to Jacket, 0.61f to Cream).forEach { (x, color) ->
+        val p = r.at(x, 0.62f)
+        drawRoundRect(color, Offset(p.x - r.width * 0.03f, p.y), Size(r.width * 0.06f, r.height * 0.24f), CornerRadius(r.width * 0.02f))
+    }
+}
+
 private fun DrawScope.cloud(c: Offset, u: Float) {
     drawRoundRect(Cloud, Offset(c.x - 34 * u, c.y - 6 * u), Size(68 * u, 14 * u), CornerRadius(7 * u))
     drawCircle(Cloud, 13 * u, Offset(c.x - 8 * u, c.y - 6 * u))

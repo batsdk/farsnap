@@ -130,6 +130,19 @@ private val lightBarIcons = WindowEffect(
     },
 )
 
+private var statusBefore = false
+
+private val darkStatusIcons = WindowEffect(
+    on = { view ->
+        val controller = WindowCompat.getInsetsController((view.context as Activity).window, view)
+        statusBefore = controller.isAppearanceLightStatusBars
+        controller.isAppearanceLightStatusBars = true
+    },
+    off = { view ->
+        WindowCompat.getInsetsController((view.context as Activity).window, view).isAppearanceLightStatusBars = statusBefore
+    },
+)
+
 private val screenOn = WindowEffect(on = { it.keepScreenOn = true }, off = { it.keepScreenOn = false })
 
 /** Camera screens are always dark, so force light status/navigation bar icons while shown. */
@@ -234,11 +247,10 @@ fun linkLabel(name: String, stats: StreamStats?): String = if (stats == null) na
 fun DarkStatusIcons() {
     val view = LocalView.current
     if (view.isInEditMode) return
+    // Counted like the other window effects: going from the intro to Home, the intro's cleanup runs after
+    // Home has asked for dark icons, and a plain restore turned them light over Home's sky.
     DisposableEffect(view) {
-        val window = (view.context as Activity).window
-        val insets = WindowCompat.getInsetsController(window, view)
-        val before = insets.isAppearanceLightStatusBars
-        insets.isAppearanceLightStatusBars = true
-        onDispose { insets.isAppearanceLightStatusBars = before }
+        darkStatusIcons.hold(view)
+        onDispose { darkStatusIcons.release(view) }
     }
 }
