@@ -2,14 +2,24 @@ package app.farsnap.ui.common
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -46,33 +56,87 @@ private val HillFar = Color(0xFF8DBA86)
 private val HillNear = Color(0xFF5E9658)
 private val Figure = Color(0xFF2B3530)
 
-/** The camera phone propped up on the left, the remote with its live view on the right. */
+/**
+ * The camera phone propped up on the left, the remote with its live view on the right. Drawn for the
+ * daylight [PairStage], so its colors are fixed. The link's dashes flow from camera to remote; on the
+ * pairing page a scan line sweeps the code in the remote's viewfinder.
+ */
 @Composable
 fun PhonePair(art: PairArt, modifier: Modifier = Modifier) {
-    val link = MaterialTheme.colorScheme.primary
-    val surface = MaterialTheme.colorScheme.surface
-    val shadow = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
+    val motion = rememberInfiniteTransition(label = "pair")
+    // Animated values are read while drawing, so the motion only redraws this canvas.
+    val flow = motion.animateFloat(0f, 1f, infiniteRepeatable(tween(900, easing = LinearEasing)), label = "flow")
+    val scan = motion.animateFloat(0f, 1f, infiniteRepeatable(tween(1600), RepeatMode.Reverse), label = "scan")
     Canvas(modifier.aspectRatio(300f / 220f)) {
         val u = size.width / 300f
-        drawOval(shadow, Offset(44 * u, 198 * u), Size(96 * u, 10 * u))
-        drawOval(shadow, Offset(172 * u, 202 * u), Size(84 * u, 8 * u))
+        drawOval(GroundShadow, Offset(40 * u, 196 * u), Size(104 * u, 12 * u))
+        drawOval(GroundShadow, Offset(168 * u, 200 * u), Size(92 * u, 10 * u))
 
         phone(Rect(Offset(44 * u, 22 * u), Size(92 * u, 180 * u)), -6f, u) {
             if (art == PairArt.Pair) qr(it) else scene(it)
         }
         phone(Rect(Offset(172 * u, 40 * u), Size(84 * u, 166 * u)), 4f, u) {
-            remoteScreen(it, u, showsQr = art == PairArt.Pair)
+            remoteScreen(it, u, showsQr = art == PairArt.Pair, scan = if (art == PairArt.Pair) scan.value else null)
         }
 
         val arc = Path().apply {
             moveTo(118 * u, 40 * u)
             quadraticTo(156 * u, 4 * u, 200 * u, 52 * u)
         }
-        val dash = PathEffect.dashPathEffect(floatArrayOf(6 * u, 6 * u))
-        drawPath(arc, link, style = Stroke(2 * u, cap = StrokeCap.Round, pathEffect = dash))
+        // A negative phase moves the dashes along the path, away from the camera.
+        val dash = PathEffect.dashPathEffect(floatArrayOf(6 * u, 6 * u), -flow.value * 12 * u)
+        drawPath(arc, Color.White, style = Stroke(5 * u, cap = StrokeCap.Round, pathEffect = dash))
+        drawPath(arc, AmberInk, style = Stroke(2.5f * u, cap = StrokeCap.Round, pathEffect = dash))
         // Midpoint of the arc: the link itself is what stays private.
-        if (art == PairArt.Private) lock(Offset(157.5f * u, 25 * u), u, link, surface)
+        if (art == PairArt.Private) lock(Offset(157.5f * u, 25 * u), u, AmberInk, Color.White)
     }
+}
+
+/**
+ * Full-bleed intro art: the phones stand on a sunny hillside, the same daylight as Home's scene.
+ * [foreground] goes on the phones only (e.g. a parallax shift) so the landscape stays put.
+ */
+@Composable
+fun PairStage(art: PairArt, modifier: Modifier = Modifier, foreground: Modifier = Modifier) {
+    Box(modifier) {
+        Canvas(Modifier.fillMaxSize()) { hillside() }
+        PhonePair(
+            art,
+            Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = 64.dp)
+                .widthIn(max = 380.dp)
+                .fillMaxWidth(0.88f)
+                .then(foreground),
+        )
+    }
+}
+
+private fun DrawScope.hillside() {
+    val w = size.width
+    val h = size.height
+    val u = w / 360f
+    // Sky, sun and clouds sit where DayScene puts them, so swiping from the first intro page keeps the same sky.
+    val horizon = h * 0.66f
+    drawRect(Brush.verticalGradient(Sky, 0f, horizon))
+    val sun = Offset(w * 0.8f, h * 0.2f)
+    drawCircle(Brush.radialGradient(listOf(Sun.copy(alpha = 0.6f), Sun.copy(alpha = 0f)), sun, 110 * u), 110 * u, sun)
+    drawCircle(Color(0xFFFFF4CF), 24 * u, sun)
+    cloud(Offset(w * 0.84f, h * 0.3f), u)
+    cloud(Offset(w * 0.18f, h * 0.5f), u * 0.7f)
+    fun hill(top: Float, dip: Float, color: Color) = drawPath(
+        Path().apply {
+            moveTo(0f, top)
+            cubicTo(w * 0.3f, top - dip, w * 0.6f, top + dip, w, top - dip * 0.4f)
+            lineTo(w, h)
+            lineTo(0f, h)
+            close()
+        },
+        color,
+    )
+    hill(horizon - 6 * u, 22 * u, Haze)
+    hill(horizon + 30 * u, -16 * u, HillMid)
+    hill(h * 0.8f, 10 * u, Grass)
 }
 
 /** A small phone for a role tile: the camera shows the scene, the remote its live view. */
@@ -145,10 +209,20 @@ private fun DrawScope.qr(r: Rect) {
 }
 
 /** The remote app: live view in viewfinder brackets, shutter below. */
-private fun DrawScope.remoteScreen(r: Rect, u: Float, showsQr: Boolean) {
+private fun DrawScope.remoteScreen(r: Rect, u: Float, showsQr: Boolean, scan: Float? = null) {
     drawRect(Ui, r.topLeft, r.size)
     val view = Rect(r.left, r.top + r.height * 0.12f, r.right, r.top + r.height * 0.74f)
     if (showsQr) qr(view) else scene(view)
+    // Scanning the code: a soft amber line sweeping down the viewfinder.
+    scan?.let { t ->
+        val y = view.top + view.height * (0.12f + 0.76f * t)
+        drawRect(
+            Brush.verticalGradient(listOf(Amber.copy(alpha = 0f), Amber.copy(alpha = 0.45f)), y - 14 * u, y),
+            Offset(view.left, y - 14 * u),
+            Size(view.width, 14 * u),
+        )
+        drawLine(AmberInk, Offset(view.left + 4 * u, y), Offset(view.right - 4 * u, y), 1.5f * u, StrokeCap.Round)
+    }
     // Dark on the white code, light on the scene.
     brackets(view.deflate(6 * u), 8 * u, 1.5f * u, if (showsQr) Ui else Color.White.copy(alpha = 0.9f))
     val shutter = r.at(0.5f, 0.87f)
@@ -193,6 +267,7 @@ private val Trousers = Color(0xFF2F3A44)
 // The scene has its own light, so the amber is fixed rather than the theme's.
 val Amber = Color(0xFFF5A524)
 private val AmberInk = Color(0xFFD97F06)
+private val GroundShadow = Color.Black.copy(alpha = 0.16f)
 
 /**
  * Home hero: on a sunny afternoon a phone on a tripod frames someone on a hill, who holds the remote.
@@ -281,8 +356,8 @@ private fun DrawScope.cloud(c: Offset, u: Float) {
     drawCircle(Cloud, 9 * u, Offset(c.x + 12 * u, c.y - 4 * u))
 }
 
-@Preview(showBackground = true, widthDp = 320)
+@Preview(widthDp = 360, heightDp = 520)
 @Composable
-private fun PhonePairPreview() {
-    FarsnapTheme { PhonePair(PairArt.Private) }
+private fun PairStagePreview() {
+    FarsnapTheme { PairStage(PairArt.Pair, Modifier.fillMaxSize()) }
 }

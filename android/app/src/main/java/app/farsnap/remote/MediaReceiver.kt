@@ -19,6 +19,7 @@ private const val TAG = "FarsnapMedia"
 /** A photo or video arriving from the camera phone. */
 data class TransferProgress(val name: String, val kind: String, val received: Long, val size: Long, val inRun: Boolean = false) {
     val fraction: Float get() = if (size <= 0) 0f else (received.toFloat() / size).coerceIn(0f, 1f)
+    val percent: Int get() = (fraction * 100).toInt()
 }
 
 /**

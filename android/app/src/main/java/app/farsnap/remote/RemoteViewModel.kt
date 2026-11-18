@@ -1,9 +1,7 @@
 package app.farsnap.remote
 
 import android.app.Application
-import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.graphics.Matrix
 import android.util.Log
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -66,6 +64,9 @@ private const val TAG = "FarsnapRemote"
 /** Roughly a minute of retries (1 s, 2 s, then every 3 s) before giving up on a dropped camera. */
 private const val MAX_RECONNECT_ATTEMPTS = 20
 
+/** A decoded stream frame; the screen turns it upright as it draws, instead of copying every frame rotated. */
+class LiveFrame(val image: ImageBitmap, val rotation: Int)
+
 sealed interface RemoteStatus {
     data object Scanning : RemoteStatus
     data class Connecting(val step: String) : RemoteStatus
@@ -94,8 +95,8 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
     /** Cameras already connected to from this screen: no auto-connect to them again (no loop on failure or Disconnect). */
     private val autoConnected = mutableSetOf<String>()
 
-    private val _preview = MutableStateFlow<ImageBitmap?>(null)
-    val preview: StateFlow<ImageBitmap?> = _preview.asStateFlow()
+    private val _preview = MutableStateFlow<LiveFrame?>(null)
+    val preview: StateFlow<LiveFrame?> = _preview.asStateFlow()
 
     private val _events = Channel<String>(Channel.BUFFERED)
     /** One-off messages for a snackbar. */
@@ -384,7 +385,10 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
                 if (image != null) _preview.value = image
             }
             is Incoming.Media -> {
-                withContext(Dispatchers.IO) { receiver.chunk(incoming.chunk) }?.let { _transfer.value = it }
+                // A chunk is 128 KB: a big video would redraw the pill hundreds of times for the same percentage.
+                withContext(Dispatchers.IO) { receiver.chunk(incoming.chunk) }
+                    ?.takeIf { it.percent != _transfer.value?.percent }
+                    ?.let { _transfer.value = it }
             }
             is Incoming.Message -> when (val msg = incoming.control) {
                 is CaptureDone -> {
@@ -418,13 +422,9 @@ class RemoteViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun decode(frame: PreviewFrame): ImageBitmap? {
+    private fun decode(frame: PreviewFrame): LiveFrame? {
         val bitmap = BitmapFactory.decodeByteArray(frame.jpeg, 0, frame.jpeg.size) ?: return null
-        if (frame.rotation == 0) return bitmap.asImageBitmap()
-        val matrix = Matrix().apply { postRotate(frame.rotation.toFloat()) }
-        val rotated = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
-        bitmap.recycle()
-        return rotated.asImageBitmap()
+        return LiveFrame(bitmap.asImageBitmap(), frame.rotation)
     }
 
     private fun send(msg: Control) {

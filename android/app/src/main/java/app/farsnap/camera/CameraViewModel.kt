@@ -1,8 +1,6 @@
 package app.farsnap.camera
 
 import android.app.Application
-import android.graphics.Bitmap
-import android.graphics.Matrix
 import android.net.Uri
 import android.os.SystemClock
 import android.util.Log
@@ -29,7 +27,6 @@ import app.farsnap.link.NearbyCamera
 import app.farsnap.link.PairingInfo
 import app.farsnap.link.PreviewAck
 import app.farsnap.link.PreviewControl
-import app.farsnap.link.PreviewFrame
 import app.farsnap.link.RoleSwap
 import app.farsnap.link.SetSettings
 import app.farsnap.link.StateMessage
@@ -42,6 +39,7 @@ import app.farsnap.link.WifiJoin
 import app.farsnap.link.acceptRemote
 import app.farsnap.link.qrCode
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
@@ -55,7 +53,6 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.net.InetSocketAddress
@@ -131,6 +128,10 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
     private val framesInFlight = AtomicInteger(0)
     private val seq = AtomicInteger(0)
     private val quality = AdaptiveQuality()
+    private val encoder = PreviewEncoder()
+    /** Frames and replies go out in order without waiting on the main thread (busy while the camera restarts). */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private val sendDispatcher = Dispatchers.IO.limitedParallelism(1)
     private var graceJob: Job? = null
     private val lanAdvert = LanAdvert(app)
     private var advertising: Job? = null
@@ -221,7 +222,7 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
             _pairing.update { it.copy(peerName = hello.name, reconnectingPeer = null) }
             val keepAlive = conn.keepAlive(viewModelScope)
             val transfers = media.start(conn)
-            val sync = viewModelScope.launch {
+            val sync = viewModelScope.launch(Dispatchers.Default) { // Encoding the state isn't the UI's job.
                 camera.collect { state ->
                     try {
                         conn.send(StateMessage(state))
@@ -359,16 +360,11 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
             image.close()
             return
         }
-        val rotation = image.imageInfo.rotationDegrees
-        val crop = image.cropRect
-        val full = image.use { it.toBitmap() }
-        // Match the viewport the camera phone shows, so both screens frame the shot identically.
-        val cropped = if (crop.width() in 1 until full.width || crop.height() in 1 until full.height) {
-            Bitmap.createBitmap(full, crop.left, crop.top, crop.width(), crop.height()).also { full.recycle() }
-        } else {
-            full
-        }
-        send(conn, cropped, rotation)
+        val level = quality.level
+        // Cropped to the viewport the camera phone shows, so both screens frame the shot identically.
+        val id = seq.incrementAndGet()
+        val frame = synchronized(encoder) { encoder.encode(image, id, level.maxSide, level.jpegQuality) }
+        send(conn, id, frame)
     }
 
     /**
@@ -383,45 +379,30 @@ class CameraViewModel(app: Application) : AndroidViewModel(app) {
             val bitmap = withContext(Dispatchers.Main) { engine.previewBitmap?.invoke() } ?: continue
             val front = camera.value.lens == Lens.FRONT
             withContext(Dispatchers.Default) {
-                val upright = if (front) bitmap.mirrored() else bitmap
-                send(conn, upright, rotation = 0)
+                val level = quality.level
+                val id = seq.incrementAndGet()
+                val frame = synchronized(encoder) { encoder.encode(bitmap, id, front, level.maxSide, level.jpegQuality) }
+                bitmap.recycle()
+                send(conn, id, frame)
             }
         }
     }
 
-    private fun Bitmap.mirrored(): Bitmap =
-        Bitmap.createBitmap(this, 0, 0, width, height, Matrix().apply { preScale(-1f, 1f) }, true).also { recycle() }
-
-    private fun send(conn: LinkConnection, source: Bitmap, rotation: Int) {
-        val level = quality.level
-        val bitmap = source.scaledToFit(level.maxSide)
-        val jpeg = ByteArrayOutputStream().use {
-            bitmap.compress(Bitmap.CompressFormat.JPEG, level.jpegQuality, it)
-            it.toByteArray()
-        }
-        val frame = PreviewFrame(seq.incrementAndGet(), rotation, jpeg)
-        quality.onSent(frame.seq, bitmap.width, bitmap.height, SystemClock.elapsedRealtime())
-        bitmap.recycle()
+    private fun send(conn: LinkConnection, seq: Int, frame: PreviewEncoder.Encoded) {
+        quality.onSent(seq, frame.width, frame.height, SystemClock.elapsedRealtime())
         framesInFlight.incrementAndGet()
-        viewModelScope.launch {
+        viewModelScope.launch(sendDispatcher) {
             try {
-                conn.sendFrame(FrameType.PREVIEW_FRAME, frame.encode())
+                conn.sendFrame(FrameType.PREVIEW_FRAME, frame.payload)
             } catch (_: IOException) {
                 // Reader loop notices the disconnect.
             }
         }
     }
 
-    private fun Bitmap.scaledToFit(maxSide: Int): Bitmap {
-        val longSide = maxOf(width, height)
-        if (longSide <= maxSide) return this
-        val scale = maxSide.toFloat() / longSide
-        return Bitmap.createScaledBitmap(this, (width * scale).toInt(), (height * scale).toInt(), true).also { recycle() }
-    }
-
     private fun reply(msg: Control) {
         val conn = connection ?: return
-        viewModelScope.launch {
+        viewModelScope.launch(sendDispatcher) {
             try {
                 conn.send(msg)
             } catch (_: IOException) {

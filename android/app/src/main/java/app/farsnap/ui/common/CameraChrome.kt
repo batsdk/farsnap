@@ -228,3 +228,17 @@ fun linkColor(stats: StreamStats?): Color = when {
 
 /** "Pixel 9 · 720p" once the camera has reported stream stats. */
 fun linkLabel(name: String, stats: StreamStats?): String = if (stats == null) name else "$name · ${stats.label}"
+
+/** Daylight illustrations (Home, the intro) stay light in both themes, so the status bar icons stay dark over them. */
+@Composable
+fun DarkStatusIcons() {
+    val view = LocalView.current
+    if (view.isInEditMode) return
+    DisposableEffect(view) {
+        val window = (view.context as Activity).window
+        val insets = WindowCompat.getInsetsController(window, view)
+        val before = insets.isAppearanceLightStatusBars
+        insets.isAppearanceLightStatusBars = true
+        onDispose { insets.isAppearanceLightStatusBars = before }
+    }
+}

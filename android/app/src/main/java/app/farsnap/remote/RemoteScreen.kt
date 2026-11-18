@@ -7,7 +7,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.Image
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -59,6 +59,8 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.toShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -66,10 +68,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -368,7 +373,9 @@ private fun LiveView(vm: RemoteViewModel, peerName: String, reconnecting: Boolea
     // Stop the stream while this app is hidden; it resumes when it's visible again.
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { vm.setPreviewActive(false) }
     LifecycleEventEffect(Lifecycle.Event.ON_START) { vm.setPreviewActive(true) }
-    val frame by vm.preview.collectAsStateWithLifecycle()
+    // Read only while drawing (see LivePreview): a new frame redraws the picture without recomposing the camera UI.
+    val frame = vm.preview.collectAsStateWithLifecycle()
+    val hasFrame by remember { derivedStateOf { frame.value != null } }
     val camera by vm.camera.collectAsStateWithLifecycle()
     val captures by vm.captures.collectAsStateWithLifecycle()
     val stream by vm.stream.collectAsStateWithLifecycle()
@@ -393,7 +400,7 @@ private fun LiveView(vm: RemoteViewModel, peerName: String, reconnecting: Boolea
             if (!reconnecting) CameraHealth(camera, Modifier.padding(top = 8.dp))
             transfer?.let {
                 val what = if (it.kind == MediaKind.VIDEO) "video" else "photo"
-                StatusPill("Receiving $what ${(it.fraction * 100).toInt()}%", Modifier.padding(top = 8.dp))
+                StatusPill("Receiving $what ${it.percent}%", Modifier.padding(top = 8.dp))
             }
         },
         bottomStart = { GlassIconButton(Icons.Rounded.LinkOff, "Disconnect", vm::scanAgain, Modifier.size(56.dp)) },
@@ -405,20 +412,38 @@ private fun LiveView(vm: RemoteViewModel, peerName: String, reconnecting: Boolea
         },
     ) {
         Box(Modifier.fillMaxSize().background(Color.Black)) {
-            frame?.let {
+            if (hasFrame) {
                 // Stream frames are never mirrored; flip here so the remote shows what will be saved.
-                val mirrored = camera.lens == Lens.FRONT && camera.mirror
-                Image(
-                    it,
-                    contentDescription = "Live view from $peerName",
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize().graphicsLayer { scaleX = if (mirrored) -1f else 1f },
-                )
-            } ?: LoadingIndicator(Modifier.align(Alignment.Center), color = Color.White)
-            Box(Modifier.fillMaxSize().alpha(flash.value).background(Color.White))
+                LivePreview(frame, mirrored = camera.lens == Lens.FRONT && camera.mirror, "Live view from $peerName")
+            } else {
+                LoadingIndicator(Modifier.align(Alignment.Center), color = Color.White)
+            }
+            Box(Modifier.fillMaxSize().graphicsLayer { alpha = flash.value }.background(Color.White))
             when {
                 reconnecting -> LiveOverlay("Reconnecting…", "Keep both phones close. This usually takes a few seconds.", busy = true)
                 camera.paused -> LiveOverlay("Camera phone is paused", "It's in a call or showing another app. It'll come back on its own.")
+            }
+        }
+    }
+}
+
+/**
+ * Draws the newest frame upright, filling the box like ContentScale.Crop. [frame] is read in the draw phase,
+ * so each frame (up to 30 a second) only redraws this canvas.
+ */
+@Composable
+private fun LivePreview(frame: State<LiveFrame?>, mirrored: Boolean, description: String) {
+    Canvas(Modifier.fillMaxSize().clipToBounds(), contentDescription = description) {
+        val f = frame.value ?: return@Canvas
+        val image = f.image
+        val sideways = f.rotation % 180 != 0
+        val upright = if (sideways) image.height to image.width else image.width to image.height
+        val fill = maxOf(size.width / upright.first, size.height / upright.second)
+        translate(center.x, center.y) {
+            scale(if (mirrored) -fill else fill, fill, pivot = Offset.Zero) {
+                rotate(f.rotation.toFloat(), pivot = Offset.Zero) {
+                    drawImage(image, Offset(-image.width / 2f, -image.height / 2f))
+                }
             }
         }
     }

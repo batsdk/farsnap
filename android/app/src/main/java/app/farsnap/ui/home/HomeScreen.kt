@@ -1,6 +1,5 @@
 package app.farsnap.ui.home
 
-import android.app.Activity
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.animateDpAsState
@@ -39,7 +38,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -52,11 +50,11 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
-import androidx.core.view.WindowCompat
 import app.farsnap.R
 import app.farsnap.ui.common.Amber
 import app.farsnap.ui.common.DayScene
 import app.farsnap.ui.common.PhoneGlyph
+import app.farsnap.ui.common.DarkStatusIcons
 import app.farsnap.ui.common.PhoneRole
 import app.farsnap.ui.theme.FarsnapTheme
 
@@ -113,20 +111,6 @@ fun HomeScreen(onCamera: () -> Unit, onRemote: () -> Unit) {
                 }
             }
         }
-    }
-}
-
-/** The scene is daylight in both themes, so the status bar icons stay dark while Home shows. */
-@Composable
-private fun DarkStatusIcons() {
-    val view = LocalView.current
-    if (view.isInEditMode) return
-    DisposableEffect(view) {
-        val window = (view.context as Activity).window
-        val insets = WindowCompat.getInsetsController(window, view)
-        val before = insets.isAppearanceLightStatusBars
-        insets.isAppearanceLightStatusBars = true
-        onDispose { insets.isAppearanceLightStatusBars = before }
     }
 }
 
