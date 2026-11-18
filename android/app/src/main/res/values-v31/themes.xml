@@ -1,6 +1,8 @@
 <resources>
-    <!-- Splash matches the icon's graphite, so the icon sits on it without a visible tile. -->
+    <!-- Brand emerald behind the bare foreground, so the F and camera float on it with no icon tile. -->
     <style name="Theme.Farsnap" parent="android:Theme.Material.Light.NoActionBar">
-        <item name="android:windowSplashScreenBackground">#FF141415</item>
+        <item name="android:windowSplashScreenBackground">@color/splash_background</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/splash_icon_animated</item>
+        <item name="android:windowSplashScreenAnimationDuration">1000</item>
     </style>
 </resources>

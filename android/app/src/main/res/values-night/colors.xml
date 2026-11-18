@@ -1,0 +1,4 @@
+<resources>
+    <!-- Deep emerald, so a cold start at night doesn't flash bright green. -->
+    <color name="splash_background">#FF022C22</color>
+</resources>

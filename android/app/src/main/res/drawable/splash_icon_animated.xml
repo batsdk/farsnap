@@ -1,0 +1,177 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Launcher F popping in, then the camera tipping into place and firing its flash. Same 108 grid as the launcher foreground. -->
+<animated-vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt">
+    <aapt:attr name="android:drawable">
+        <vector
+            android:width="108dp"
+            android:height="108dp"
+            android:viewportWidth="108"
+            android:viewportHeight="108">
+            <group
+                android:pivotX="54"
+                android:pivotY="54"
+                android:scaleX="0.8"
+                android:scaleY="0.8"
+                android:translateX="-2">
+                <!-- The F, grown from its centre. -->
+                <group
+                    android:name="f"
+                    android:pivotX="48"
+                    android:pivotY="54"
+                    android:scaleX="0"
+                    android:scaleY="0">
+                    <path
+                        android:fillColor="#FFFFFFFF"
+                        android:strokeColor="#FF111111"
+                        android:strokeWidth="4"
+                        android:strokeLineJoin="round"
+                        android:pathData="M33,26H63Q70,26 70,33V35Q70,42 63,42H47Q44,42 44,45V47Q44,50 47,50H57Q64,50 64,57Q64,64 57,64H47Q44,64 44,67V75Q44,82 37,82H33Q26,82 26,75V33Q26,26 33,26Z" />
+                </group>
+                <!-- The camera, popped in and swung from a steep tilt to its resting 10°. -->
+                <group
+                    android:name="camera_pop"
+                    android:pivotX="72"
+                    android:pivotY="70"
+                    android:scaleX="0"
+                    android:scaleY="0">
+                    <group
+                        android:name="camera_tilt"
+                        android:pivotX="72"
+                        android:pivotY="70"
+                        android:rotation="-30">
+                        <path
+                            android:fillColor="#FF34D399"
+                            android:strokeColor="#FF111111"
+                            android:strokeWidth="3"
+                            android:strokeLineJoin="round"
+                            android:pathData="M64,62V59Q64,56.5 66.5,56.5H71.5Q74,56.5 74,59V62Z" />
+                        <path
+                            android:fillColor="#FF34D399"
+                            android:strokeColor="#FF111111"
+                            android:strokeWidth="3"
+                            android:strokeLineJoin="round"
+                            android:pathData="M63,61H81Q86,61 86,66V77Q86,82 81,82H63Q58,82 58,77V66Q58,61 63,61Z" />
+                        <path
+                            android:fillColor="#00000000"
+                            android:strokeColor="#FFA7F3D0"
+                            android:strokeWidth="2.2"
+                            android:strokeLineCap="round"
+                            android:pathData="M61.8,66.5V71" />
+                        <path
+                            android:fillColor="#FFFFFFFF"
+                            android:strokeColor="#FF111111"
+                            android:strokeWidth="3"
+                            android:pathData="M65.5,71.5A6.5,6.5 0,1 0,78.5,71.5A6.5,6.5 0,1 0,65.5,71.5Z" />
+                        <path
+                            android:fillColor="#FF065F46"
+                            android:pathData="M69.2,71.5A2.8,2.8 0,1 0,74.8,71.5A2.8,2.8 0,1 0,69.2,71.5Z" />
+                        <path
+                            android:fillColor="#FFFFFFFF"
+                            android:pathData="M80,65.5A1.5,1.5 0,1 0,83,65.5A1.5,1.5 0,1 0,80,65.5Z" />
+                        <!-- Flash burst: a ring that blooms out of the flash and fades. -->
+                        <group
+                            android:name="burst"
+                            android:translateX="81.5"
+                            android:translateY="65.5"
+                            android:scaleX="0"
+                            android:scaleY="0">
+                            <path
+                                android:name="burst_ring"
+                                android:fillColor="#00000000"
+                                android:strokeColor="#FFFFFFFF"
+                                android:strokeWidth="1.2"
+                                android:strokeAlpha="0"
+                                android:pathData="M-3,0A3,3 0,1 0,3,0A3,3 0,1 0,-3,0Z" />
+                        </group>
+                    </group>
+                </group>
+            </group>
+        </vector>
+    </aapt:attr>
+
+    <target android:name="f">
+        <aapt:attr name="android:animation">
+            <set>
+                <objectAnimator
+                    android:duration="420"
+                    android:interpolator="@android:anim/overshoot_interpolator"
+                    android:propertyName="scaleX"
+                    android:valueFrom="0"
+                    android:valueTo="1" />
+                <objectAnimator
+                    android:duration="420"
+                    android:interpolator="@android:anim/overshoot_interpolator"
+                    android:propertyName="scaleY"
+                    android:valueFrom="0"
+                    android:valueTo="1" />
+            </set>
+        </aapt:attr>
+    </target>
+
+    <target android:name="camera_pop">
+        <aapt:attr name="android:animation">
+            <set>
+                <objectAnimator
+                    android:duration="380"
+                    android:interpolator="@android:anim/overshoot_interpolator"
+                    android:propertyName="scaleX"
+                    android:startOffset="220"
+                    android:valueFrom="0"
+                    android:valueTo="1" />
+                <objectAnimator
+                    android:duration="380"
+                    android:interpolator="@android:anim/overshoot_interpolator"
+                    android:propertyName="scaleY"
+                    android:startOffset="220"
+                    android:valueFrom="0"
+                    android:valueTo="1" />
+            </set>
+        </aapt:attr>
+    </target>
+
+    <target android:name="camera_tilt">
+        <aapt:attr name="android:animation">
+            <objectAnimator
+                android:duration="520"
+                android:interpolator="@android:anim/overshoot_interpolator"
+                android:propertyName="rotation"
+                android:startOffset="220"
+                android:valueFrom="-30"
+                android:valueTo="10" />
+        </aapt:attr>
+    </target>
+
+    <target android:name="burst">
+        <aapt:attr name="android:animation">
+            <set>
+                <objectAnimator
+                    android:duration="320"
+                    android:interpolator="@android:interpolator/decelerate_cubic"
+                    android:propertyName="scaleX"
+                    android:startOffset="680"
+                    android:valueFrom="0.4"
+                    android:valueTo="3.2" />
+                <objectAnimator
+                    android:duration="320"
+                    android:interpolator="@android:interpolator/decelerate_cubic"
+                    android:propertyName="scaleY"
+                    android:startOffset="680"
+                    android:valueFrom="0.4"
+                    android:valueTo="3.2" />
+            </set>
+        </aapt:attr>
+    </target>
+
+    <target android:name="burst_ring">
+        <aapt:attr name="android:animation">
+            <objectAnimator
+                android:duration="320"
+                android:interpolator="@android:interpolator/linear"
+                android:propertyName="strokeAlpha"
+                android:startOffset="680"
+                android:valueFrom="1"
+                android:valueTo="0" />
+        </aapt:attr>
+    </target>
+</animated-vector>

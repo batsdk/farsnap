@@ -1,10 +1,12 @@
 package app.farsnap
 
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.annotation.RequiresApi
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.farsnap.ui.FarsnapApp
@@ -24,6 +26,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) fadeOutSplash()
         if (savedInstanceState == null) {
             pairingLink.value = intent?.dataString
             startRoute = intent?.getStringExtra(EXTRA_ROUTE)
@@ -34,6 +37,24 @@ class MainActivity : ComponentActivity() {
             FarsnapTheme {
                 FarsnapApp(pairingLink = link, onPairingLinkHandled = { pairingLink.value = null }, startRoute = startRoute)
             }
+        }
+    }
+
+    /** Lets the splash icon finish its snap, then lifts the cover off instead of cutting to the app. */
+    @RequiresApi(Build.VERSION_CODES.S)
+    private fun fadeOutSplash() {
+        splashScreen.setOnExitAnimationListener { splash ->
+            val duration = splash.iconAnimationDuration?.toMillis() ?: 0
+            val start = splash.iconAnimationStart?.toEpochMilli() ?: 0
+            val wait = (start + duration - System.currentTimeMillis()).coerceIn(0, duration)
+            // The animated icon sits in its own surface, so it needs fading separately from the cover.
+            splash.iconView?.animate()?.setStartDelay(wait)?.setDuration(200)?.alpha(0f)?.scaleX(1.15f)?.scaleY(1.15f)?.start()
+            splash.animate()
+                .setStartDelay(wait)
+                .setDuration(260)
+                .alpha(0f)
+                .withEndAction { splash.remove() }
+                .start()
         }
     }
 

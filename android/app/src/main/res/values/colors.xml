@@ -1,0 +1,4 @@
+<resources>
+    <!-- Middle of the launcher's emerald gradient. -->
+    <color name="splash_background">#FF059669</color>
+</resources>
