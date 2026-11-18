@@ -58,6 +58,7 @@ import androidx.camera.view.CameraController
 import androidx.camera.view.video.AudioConfig
 import androidx.camera.view.LifecycleCameraController
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.Observer
 import app.farsnap.camera.CameraFormat.Dim
 import app.farsnap.link.BurstOptions
@@ -117,11 +118,28 @@ class CameraEngine(
     val state: StateFlow<CameraState> = _state.asStateFlow()
 
     /**
-     * False until this lens's extension modes are known. The screen binds the camera only then, so Photo
-     * opens straight into the Auto extension: binding plain first and rebinding froze the screen ~1.5 s.
+     * False until the screen may bind the camera. When the starting mode can use an extension (e.g. Photo with
+     * Auto), that waits for the lens's extension list so it binds once: plain first then a rebind froze ~1.5 s.
+     * Otherwise it's true at once, since that lookup takes seconds.
      */
-    private val _ready = MutableStateFlow(false)
+    private val _ready = MutableStateFlow(!mayUseExtension(_state.value))
     val ready: StateFlow<Boolean> = _ready.asStateFlow()
+
+    /** A batched camera restart is pending or running (see [reconfigure]); the screen covers the viewfinder. */
+    private val _switching = MutableStateFlow(false)
+    val switching: StateFlow<Boolean> = _switching.asStateFlow()
+    private var lifecycleOwner: LifecycleOwner? = null
+
+    /**
+     * The viewfinder's shape. CameraX ties its use cases to the PreviewView's shape, so resizing the view
+     * restarts the camera by itself; this only follows the ratio while the camera is unbound (see [reconfigure]).
+     */
+    private val _previewAspect = MutableStateFlow(CameraState().portraitAspect)
+    val previewAspect: StateFlow<Float> = _previewAspect.asStateFlow()
+    private val pendingConfig = ArrayDeque<() -> Unit>()
+    private var bindJob: Job? = null
+    /** Extension the camera is bound with; restarts into or out of one block the main thread. */
+    private var boundExtension = ExtensionMode.NONE
 
     private val _streamFromPreview = MutableStateFlow(false)
     /**
@@ -223,6 +241,52 @@ class CameraEngine(
         }
     }
 
+    fun bindToLifecycle(owner: LifecycleOwner) {
+        lifecycleOwner = owner
+        controller.bindToLifecycle(owner)
+    }
+
+    fun unbind() {
+        lifecycleOwner = null
+        bindJob?.cancel()
+        while (pendingConfig.isNotEmpty()) pendingConfig.removeFirst()()
+        _switching.value = false
+        controller.unbind()
+    }
+
+    /**
+     * Every CameraController setter (camera, use cases, sizes, capture mode, video config) restarts the camera on
+     * its own, and with an extension each restart blocks the main thread for about a second; a ratio change alone
+     * made three. So changes are queued: the viewfinder cover goes up, and a few frames later the camera is unbound,
+     * every queued change applied, and it's bound once. That one freeze happens behind the cover's spinner.
+     */
+    private fun reconfigure(change: () -> Unit) {
+        val owner = lifecycleOwner
+        // Not bound: setters don't restart anything. Plain camera to plain camera: restarts take well under a
+        // second without blocking, so the old in-place path (live preview until the new one) feels faster.
+        if (owner == null || (bindJob?.isActive != true && boundExtension == ExtensionMode.NONE && targetExtension() == ExtensionMode.NONE)) {
+            change()
+            _previewAspect.value = _state.value.portraitAspect
+            return
+        }
+        pendingConfig.addLast(change)
+        if (bindJob?.isActive == true) return
+        _switching.value = true
+        bindJob = scope.launch {
+            delay(COVER_DELAY_MS)
+            controller.unbind()
+            while (pendingConfig.isNotEmpty()) pendingConfig.removeFirst()()
+            if (_previewAspect.value != _state.value.portraitAspect) {
+                _previewAspect.value = _state.value.portraitAspect
+                delay(RELAYOUT_MS) // Let the view take its new shape before binding to it.
+                while (pendingConfig.isNotEmpty()) pendingConfig.removeFirst()()
+            }
+            controller.bindToLifecycle(owner)
+            applyPro() // Interop options belong to the camera instance.
+            _switching.value = false
+        }
+    }
+
     // region Settings
 
     fun apply(set: SetSettings) {
@@ -284,7 +348,7 @@ class CameraEngine(
             restoreZoom = s.zoom
             // The chosen size belongs to the old ratio; fall back to the largest of the new one.
             _state.update { it.copy(ratio = ratio, resolution = null, focusX = null, focusY = null) }
-            applyResolutionSelectors()
+            if (_state.value.effectiveRatio != s.effectiveRatio) applyResolutionSelectors()
         }
         set.resolution?.takeIf { it != s.resolution && it in s.resolutions }?.let { size ->
             restoreZoom = s.zoom
@@ -405,9 +469,13 @@ class CameraEngine(
         return mode in extensionSupport.getOrPut(lens) { extensionsFor(lens) }
     }
 
+    /** Whether [s] can bind an extension, so the first bind has to wait until the lens's extensions are known. */
+    private fun mayUseExtension(s: CameraState) = s.mode == Mode.NIGHT || s.mode == Mode.PORTRAIT || s.hdr ||
+        (s.mode == Mode.PHOTO && ExtensionMode.AUTO in PROBED_EXTENSIONS)
+
     private fun extensionsFor(lens: String): Set<Int> {
         val manager = extensions ?: return emptySet()
-        return listOf(ExtensionMode.NIGHT, ExtensionMode.BOKEH, ExtensionMode.HDR, ExtensionMode.AUTO, ExtensionMode.FACE_RETOUCH)
+        return PROBED_EXTENSIONS
             .filter { runCatching { manager.isExtensionAvailable(selectorFor(lens), it) }.getOrDefault(false) }
             .toSet().also { Log.d("FarsnapExp", "extensions $lens: $it") } // EXP
     }
@@ -433,11 +501,20 @@ class CameraEngine(
         _ready.value = true
     }
 
-    private fun rebindSelector() {
+    private fun rebindSelector() = reconfigure(::rebindSelectorNow)
+
+    /** The extension the current settings bind (NONE when the mode has none or this lens lacks it). */
+    private fun targetExtension(): Int {
+        val ext = extensionMode(_state.value)
+        return if (ext != ExtensionMode.NONE && extensions != null && available(ext)) ext else ExtensionMode.NONE
+    }
+
+    private fun rebindSelectorNow() {
         val s = _state.value
         val ext = extensionMode(s)
         val manager = extensions
-        val selector = if (ext != ExtensionMode.NONE && manager != null && available(ext)) {
+        boundExtension = targetExtension()
+        val selector = if (boundExtension != ExtensionMode.NONE && manager != null) {
             manager.getExtensionEnabledCameraSelector(baseSelector(), ext)
         } else {
             baseSelector()
@@ -513,7 +590,9 @@ class CameraEngine(
     }
 
     /** Hands the chosen video size + frame rate to the controller (rebinds the camera when they change). */
-    private fun setVideoConfig() {
+    private fun setVideoConfig() = reconfigure(::setVideoConfigNow)
+
+    private fun setVideoConfigNow() {
         val s = _state.value
         val config = s.videoQuality to s.videoFps
         if (config == appliedVideo) return
@@ -621,7 +700,9 @@ class CameraEngine(
     }
 
     /** Preview, photo and remote stream share one aspect ratio, so every screen frames the shot alike. */
-    private fun applyResolutionSelectors() {
+    private fun applyResolutionSelectors() = reconfigure(::applyResolutionSelectorsNow)
+
+    private fun applyResolutionSelectorsNow() {
         val s = _state.value
         val aspect = if (s.effectiveRatio == Ratio.R16_9) AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY
         else AspectRatioStrategy.RATIO_4_3_FALLBACK_AUTO_STRATEGY
@@ -708,6 +789,10 @@ class CameraEngine(
         }
         if (sequenceJob?.isActive == true) {
             sequenceJob?.cancel()
+            return
+        }
+        if (_switching.value) {
+            onCaptureFailed?.invoke(requestId, "Camera is restarting")
             return
         }
         val s = _state.value
@@ -972,7 +1057,9 @@ class CameraEngine(
      * Burst trades a little quality for speed; everything else takes the best-quality path.
      * (Zero-shutter-lag isn't an option: alongside preview + analysis it fails to bind on the Flip 5.)
      */
-    private fun applyCaptureMode() {
+    private fun applyCaptureMode() = reconfigure(::applyCaptureModeNow)
+
+    private fun applyCaptureModeNow() {
         val mode = if (_state.value.effectiveDrive == Drive.BURST) ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY
         else ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY
         if (controller.imageCaptureMode != mode) controller.imageCaptureMode = mode
@@ -994,8 +1081,14 @@ class CameraEngine(
     }
 
     private companion object {
+        /** Extensions looked up per lens; Photo runs in Auto only when it's listed here. */
+        val PROBED_EXTENSIONS = listOf(ExtensionMode.NIGHT, ExtensionMode.BOKEH, ExtensionMode.HDR) // ExtensionMode.AUTO, ExtensionMode.FACE_RETOUCH
         /** Lets the Pro panel finish opening before the session switch freezes the main thread. */
         const val SESSION_SWITCH_DELAY_MS = 350L
+        /** Long enough for the viewfinder cover to fade fully in before a restart blocks the main thread. */
+        const val COVER_DELAY_MS = 180L
+        /** A couple of frames for the viewfinder to re-measure at a new ratio. */
+        const val RELAYOUT_MS = 50L
         val VIDEO_QUALITIES = mapOf(
             VideoQuality.UHD to Quality.UHD,
             VideoQuality.FHD to Quality.FHD,

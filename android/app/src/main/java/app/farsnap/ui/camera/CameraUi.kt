@@ -136,6 +136,8 @@ fun CameraUi(
     bottomStart: @Composable () -> Unit = {},
     /** Extra buttons next to Back, e.g. swap roles. */
     topStart: @Composable RowScope.() -> Unit = {},
+    /** Width / height of the viewfinder box; the camera phone holds it while its camera restarts. */
+    viewfinderAspect: Float = state.portraitAspect,
     viewfinder: @Composable () -> Unit,
 ) {
     var settingsOpen by rememberSaveable { mutableStateOf(false) }
@@ -151,7 +153,7 @@ fun CameraUi(
                     topStart = topStart,
                 )
                 Box(Modifier.fillMaxWidth().weight(1f).clipToBounds(), contentAlignment = Alignment.Center) {
-                    Viewfinder(state, proOpen && state.proAvailable, {
+                    Viewfinder(state, viewfinderAspect, proOpen && state.proAvailable, {
                         proOpen = !proOpen
                         onSet(SetSettings(proPanel = proOpen))
                     }, onSet, onFocus, viewfinder)
@@ -408,6 +410,7 @@ private fun <T> SettingRow(title: String, options: List<T>, selected: T, label: 
 @Composable
 private fun Viewfinder(
     state: CameraState,
+    aspect: Float,
     proOpen: Boolean,
     onTogglePro: () -> Unit,
     onSet: (SetSettings) -> Unit,
@@ -429,7 +432,7 @@ private fun Viewfinder(
     // (Forcing full width made tall 16:9 frames overflow onto the top bar on shorter screens.)
     Box(
         Modifier
-            .aspectRatio(state.portraitAspect)
+            .aspectRatio(aspect)
             .clip(RoundedCornerShape(20.dp)),
     ) {
         content()

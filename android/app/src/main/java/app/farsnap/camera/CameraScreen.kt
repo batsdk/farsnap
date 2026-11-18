@@ -8,6 +8,7 @@ import androidx.camera.view.PreviewView
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
@@ -109,8 +110,10 @@ fun CameraScreen(onBack: () -> Unit, onSwap: () -> Unit, vm: CameraViewModel = v
 
     DimWhenIdle(enabled = camera.dimScreen && pairing.peerName != null, awake = camera.countdown > 0) {
         Box(Modifier.fillMaxSize()) {
+            val viewfinderAspect by vm.engine.previewAspect.collectAsStateWithLifecycle()
             CameraUi(
                 state = camera,
+                viewfinderAspect = viewfinderAspect,
                 onSet = vm::apply,
                 onFocus = vm::focus,
                 onShutter = { vm.shutter() },
@@ -172,20 +175,26 @@ private fun CameraPreview(vm: CameraViewModel) {
     val lifecycleOwner = LocalLifecycleOwner.current
     val engine = vm.engine
     var view by remember { mutableStateOf<PreviewView?>(null) }
-    var streaming by remember { mutableStateOf(false) }
+    // Covers the viewfinder on first open and through extension restarts (which freeze the main thread), until
+    // frames flow. Plain-camera restarts are quick and keep showing the live view instead.
+    var covering by remember { mutableStateOf(true) }
     val ready by engine.ready.collectAsStateWithLifecycle()
+    val switching by engine.switching.collectAsStateWithLifecycle()
+    LaunchedEffect(switching) { if (switching) covering = true }
     DisposableEffect(lifecycleOwner, ready) {
-        if (ready) engine.controller.bindToLifecycle(lifecycleOwner)
+        if (ready) engine.bindToLifecycle(lifecycleOwner)
         // Extension modes that can't feed ImageAnalysis stream a copy of this viewfinder instead.
         engine.previewBitmap = { view?.bitmap }
         onDispose {
             engine.previewBitmap = null
-            if (ready) engine.controller.unbind()
+            if (ready) engine.unbind()
         }
     }
     DisposableEffect(view, lifecycleOwner) {
         val stream = view?.previewStreamState
-        val observer = Observer<PreviewView.StreamState> { streaming = it == PreviewView.StreamState.STREAMING }
+        val observer = Observer<PreviewView.StreamState> {
+            if (it == PreviewView.StreamState.STREAMING && !engine.switching.value) covering = false
+        }
         stream?.observe(lifecycleOwner, observer)
         onDispose { stream?.removeObserver(observer) }
     }
@@ -201,7 +210,13 @@ private fun CameraPreview(vm: CameraViewModel) {
             },
             modifier = Modifier.fillMaxSize(),
         )
-        AnimatedVisibility(visible = !streaming, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.fillMaxSize()) {
+        // Fades in faster than the engine's cover delay, so it's fully up before a restart blocks the main thread.
+        AnimatedVisibility(
+            visible = covering,
+            enter = fadeIn(tween(120)),
+            exit = fadeOut(),
+            modifier = Modifier.fillMaxSize(),
+        ) {
             CameraLoading()
         }
     }
